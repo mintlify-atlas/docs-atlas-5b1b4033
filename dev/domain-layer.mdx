@@ -1,0 +1,246 @@
+---
+title: "Domain layer: models, repositories, and use cases"
+description: "Pure Kotlin models, repository interfaces, and single-responsibility use cases encoding Vita's business rules — no Android or Firebase dependencies."
+keywords: ["domain layer", "use case", "repository interface", "domain model", "clean architecture", "Kotlin"]
+---
+
+The domain layer is the core of Vita's business logic. It contains pure Kotlin — no Android SDK imports, no Room annotations, no Firebase SDK. Because it depends on nothing outside the standard Kotlin library and coroutines, every class in this layer can be unit-tested on the JVM without an emulator. The two outer layers (UI and data) depend on the domain layer, never the reverse.
+
+## Domain models
+
+Domain models are immutable `data class` values that represent the entities the app reasons about. They carry no persistence annotations and are the currency exchanged between use cases and repository interfaces.
+
+<Tabs>
+  <Tab title="User">
+    ```kotlin
+    // domain/model/User.kt
+    data class User(
+        val idUsuario: String,   // Firebase UID used as the primary key across all tables
+        val email: String,
+        val name: String,
+        val lastName: String,
+        val currentLevel: Int,
+        val currentXp: Int,
+    )
+    ```
+  </Tab>
+  <Tab title="Progress">
+    ```kotlin
+    // domain/model/Progress.kt
+    data class Progress(
+        val id: Long,        // Identifier for the historical snapshot row
+        val userId: String,
+        val level: Int,      // User level at the time of the snapshot
+        val xp: Int,         // XP accumulated on this date
+        val weight: Float,   // Body weight recorded at this snapshot
+        val bmi: Float,      // Body Mass Index calculated at this snapshot
+        val date: Long,      // Epoch-millisecond timestamp (midnight of the day)
+        val streakDays: Int  // Consecutive active days at the time of the snapshot
+    )
+    ```
+
+    `Progress` is a time-series model: one row per user per calendar day. `AgregarXpUseCase` reads the row for today, updates it if it exists, or inserts a new one with a recalculated streak.
+  </Tab>
+  <Tab title="Challenger">
+    ```kotlin
+    // domain/model/Challenger.kt
+    data class Challenger(
+        val id: Long = 0,
+        val userId: String,
+        val name: String,
+        val description: String,
+        val type: String,         // "diario" or "semanal"
+        val targetValue: Int,     // Goal that must be reached to complete the challenge
+        val currentValue: Int = 0,
+        val status: String,       // "ACTIVE" | "PROGRESSO" | "COMPLETED" | "EXPIRED"
+        val deadline: Long        // Epoch-millisecond expiry timestamp
+    )
+    ```
+  </Tab>
+</Tabs>
+
+### Full model inventory
+
+| Model | Key fields | Purpose |
+|-------|-----------|---------|
+| `User` | `idUsuario`, `email`, `name`, `lastName`, `currentLevel`, `currentXp` | Identity and gamification level |
+| `Progress` | `xp`, `level`, `bmi`, `weight`, `streakDays`, `date` | Daily snapshot for charts and streak tracking |
+| `Challenger` | `type`, `targetValue`, `currentValue`, `status`, `deadline` | Daily and weekly challenge progress |
+| `Profile` | `height`, `weight`, `age`, `gender` | Physical stats used in AI prompts |
+| `Meal` | `name`, `calories`, `healthyScore`, `date` | Food log entries |
+| `Achievement` | `name`, `description`, `unlocked` | Unlocked badges and rewards |
+| `GameResult` | `name`, `weight`, `xpEarned`, `date` | Outcomes from Godot mini-games |
+| `ChatMessage` | `content`, `sender`, `timestamp` | Conversation history for the AI chatbot |
+
+## Repository interfaces
+
+Repository interfaces are contracts. The domain layer defines what data operations exist; the data layer decides how they are implemented. This inversion makes it possible to swap storage backends without touching any use case or ViewModel.
+
+<Tabs>
+  <Tab title="AuthRepository">
+    ```kotlin
+    // domain/repository/AuthRepository.kt
+    interface AuthRepository {
+        val isUserLoggedInFlow: Flow<Boolean>
+        suspend fun register(user: User, password: String): Result<User>
+        suspend fun login(email: String, password: String): Result<User>
+        suspend fun signInWithGoogle(context: Context): Result<User>
+        fun signOut()
+        fun getCurrentUserId(): String?
+        fun getCurrentUser(): User?
+    }
+    ```
+
+    `isUserLoggedInFlow` is a `Flow<Boolean>` that the navigation guard subscribes to. When Firebase emits an auth state change, the Compose navigation reacts immediately without polling.
+  </Tab>
+  <Tab title="ProgresoRepository">
+    ```kotlin
+    // domain/repository/ProgresoRepository.kt
+    interface ProgresoRepository {
+
+        // Reactive stream for the Home screen card
+        fun getProgresoStream(uid: String): Flow<Progress?>
+
+        // One-shot queries
+        suspend fun getProgreso(uid: String): Progress?
+        suspend fun getProgresoPorFecha(uid: String, fecha: Long): Progress?
+        suspend fun getTotalXpDeSiempre(uid: String): Int
+
+        // Write operations
+        suspend fun insertarProgreso(progreso: Progress)
+        suspend fun agregarXpHoy(uid: String, xp: Int, fecha: Long)
+        suspend fun actualizarNivel(uid: String, nivel: Int)
+        suspend fun actualizarBmi(uid: String, bmi: Double)
+        suspend fun actualizarRacha(uid: String, dias: Int)
+        suspend fun resetearRacha(uid: String)
+        suspend fun agregarXp(uid: String, xp: Int)
+    }
+    ```
+  </Tab>
+  <Tab title="ChallengeRepository">
+    ```kotlin
+    // domain/repository/ChallengeRepository.kt
+    interface ChallengeRepository {
+        suspend fun generarYGuardarRetos(uid: String, nombre: String): List<Challenger>
+        suspend fun insertChallenge(reto: Challenger)
+        suspend fun updateReto(challenger: Challenger)
+        suspend fun getActiveChallenges(uid: String): List<Challenger>
+        suspend fun deleteChallenge(challengeId: Long)
+    }
+    ```
+
+    `generarYGuardarRetos` calls the Gemini AI use case (`GenerarRetosIAUseCase`) to produce personalised challenges and then persists them. The AI call is orchestrated inside the repository implementation, keeping the domain interface clean.
+  </Tab>
+</Tabs>
+
+## Use cases
+
+Each use case class encapsulates exactly one business operation. The class is named after the action it performs, takes its dependencies through constructor injection (`@Inject`), and exposes a single `operator fun invoke` so callers can treat the instance as a function.
+
+### Design rules
+
+<CardGroup cols={2}>
+  <Card title="Single responsibility" icon="target">
+    One use case, one action. `AgregarXpUseCase` only adds XP. `SignInWithEmailUseCase` only signs in.
+  </Card>
+  <Card title="Suspend functions" icon="clock">
+    All `invoke` functions are `suspend`. The ViewModel calls them inside a `viewModelScope.launch` block.
+  </Card>
+  <Card title="No Android imports" icon="ban">
+    Use cases import only domain models, domain repository interfaces, and Kotlin/coroutine types.
+  </Card>
+  <Card title="Hilt injection" icon="syringe">
+    `@Inject constructor` lets Hilt provide repository implementations at runtime without factory boilerplate.
+  </Card>
+</CardGroup>
+
+### SignInWithEmailUseCase
+
+A minimal example showing validation before delegation:
+
+```kotlin
+// domain/usecase/auth/SignInWithEmailUseCase.kt
+class SignInWithEmailUseCase @Inject constructor(
+    private val repository: AuthRepository
+) {
+    suspend operator fun invoke(email: String, password: String): Result<User> {
+        if (email.isBlank() || password.isBlank()) {
+            return Result.failure(Exception("Campos vacíos"))
+        }
+        return repository.login(email, password)
+    }
+}
+```
+
+The use case guards against blank credentials and returns a typed failure without any network call. The `AuthRepository` interface is the only dependency; the use case has no idea whether login goes to Firebase, a mock, or an in-memory stub.
+
+### AgregarXpUseCase
+
+A more complex example showing streak calculation and multi-repository coordination:
+
+```kotlin
+// domain/usecase/progreso/AgregarXpUseCase.kt
+class AgregarXpUseCase @Inject constructor(
+    private val progresoRepository: ProgresoRepository,
+    private val userRepository: UserRepository
+) {
+    suspend operator fun invoke(uid: String, xpGanado: Int) {
+        val hoy = DateUtils.getTodayMillis()
+        val ayer = hoy - (24 * 60 * 60 * 1000)
+
+        val progresoDeHoy = progresoRepository.getProgresoPorFecha(uid, hoy)
+
+        if (progresoDeHoy == null) {
+            // New day: check yesterday's record to extend the streak
+            val progresoAyer = progresoRepository.getProgresoPorFecha(uid, ayer)
+            val nuevaRacha = if (progresoAyer != null) progresoAyer.streakDays + 1 else 1
+
+            val nuevoProgreso = Progress(
+                id = 0,
+                userId = uid,
+                xp = xpGanado,
+                level = 1,
+                date = hoy,
+                streakDays = nuevaRacha,
+                bmi = 0.0f,
+                weight = 0.0f
+            )
+            progresoRepository.insertarProgreso(nuevoProgreso)
+        } else {
+            // Same day: accumulate XP on the existing row
+            progresoRepository.agregarXpHoy(uid, xpGanado, hoy)
+        }
+
+        // Keep the User table's global XP and level in sync for the Home card
+        val totalXpAcumulado = progresoRepository.getTotalXpDeSiempre(uid)
+        val infoNivel = LevelCalculator.calculateLevel(totalXpAcumulado)
+        userRepository.updateUserXpAndLevel(uid, totalXpAcumulado, infoNivel.level)
+    }
+}
+```
+
+This use case coordinates two repositories (`ProgresoRepository` and `UserRepository`) and contains the streak recalculation logic that would otherwise be scattered across ViewModels.
+
+### Use case inventory
+
+| Package | Use case | What it does |
+|---------|----------|-------------|
+| `auth/` | `SignInWithEmailUseCase` | Validates credentials, delegates to `AuthRepository.login` |
+| `auth/` | `SignInWithGoogleUseCase` | Delegates to `AuthRepository.signInWithGoogle` |
+| `auth/` | `RegisterUserUseCase` | Registers new user and persists profile |
+| `auth/` | `SignOutUseCase` | Clears local session and calls Firebase sign-out |
+| `progreso/` | `AgregarXpUseCase` | Adds XP, manages daily streak, syncs level |
+| `progreso/` | `ActualizarNivelUseCase` | Recalculates level from total XP |
+| `progreso/` | `ActualizarBmiUseCase` | Applies `peso / (altura²)` and persists result |
+| `progreso/` | `TrackStreakUseCase` | Increments or resets streak based on last activity |
+| `retos/` | `ObtenerRetosActivosUseCase` | Returns non-expired, non-completed challenges |
+| `retos/` | `InsertarRetoUseCase` | Validates and persists a new challenge |
+| `retos/` | `ActualizarProgresoRetoUseCase` | Marks a challenge complete and awards XP |
+| `retos/` | `GenerarRetosIAUseCase` | Calls Gemini to generate personalised challenges |
+| `comida/` | `RegistrarComidaUseCase` | Logs a meal and updates daily progress |
+| `juegos/` | `ProcessGameResultUseCase` | Processes a Godot result, saves it, awards XP |
+| `chat/` | `SendChatMessageUseCase` | Builds enriched prompt from user profile and calls Gemini |
+
+<Tip>
+  When adding a new feature, create a use case even if the logic is a single repository call. This makes the operation easy to test in isolation and gives it a discoverable name.
+</Tip>

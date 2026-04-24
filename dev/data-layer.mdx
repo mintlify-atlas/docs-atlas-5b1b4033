@@ -1,0 +1,345 @@
+---
+title: "Vita data layer: Room, Firebase, and mappers"
+description: "Room entities, DAOs, Firebase data sources, and mapper functions that form Vita's local-first storage layer while keeping domain models persistence-free."
+keywords: ["Room", "Firebase", "mapper", "DAO", "entity", "local-first", "data layer", "Android"]
+---
+
+The data layer is the only part of Vita that knows about databases, network services, and storage formats. It implements every repository interface defined in the domain layer and exposes clean domain models upward. All concrete storage classes — Room entities, DAOs, Firebase data sources, and mapper functions — live in the `data/` package and are invisible to the domain and UI layers.
+
+## Local storage with Room
+
+Room provides compile-time verified SQL and reactive `Flow` queries for all offline-first data. The database is created once as a Hilt singleton via `DatabaseModule` and is accessed only through DAOs.
+
+### AppDatabase
+
+`AppDatabase` declares every entity and provides abstract methods that return each DAO. Room generates the implementation at build time via KSP.
+
+```kotlin
+// data/local/db/AppDatabase.kt
+@Database(
+    entities = [
+        UserEntity::class,
+        ProfileEntity::class,
+        FoodPreferenceEntity::class,
+        ProgressEntity::class,
+        MealEntity::class,
+        FoodEntity::class,
+        AchievementEntity::class,
+        ChallengeEntity::class,
+        GameEntity::class
+    ],
+    version = 1,
+    exportSchema = false
+)
+abstract class AppDatabase : RoomDatabase() {
+
+    abstract fun userDao(): UserDao
+    abstract fun profileDao(): ProfileDao
+    abstract fun FoodDao(): FoodDao
+    abstract fun foodPreferenceDao(): FoodPreferenceDao
+    abstract fun progressDao(): ProgressDao
+    abstract fun mealDao(): MealDao
+    abstract fun archivementDao(): ArchivementDao
+    abstract fun challengeDao(): ChallengeDao
+    abstract fun gameResultDao(): GameDao
+}
+```
+
+### Room entities
+
+Entities are plain Kotlin `data class` values annotated with `@Entity`. They map exactly to SQLite table columns and carry no domain logic.
+
+<Tabs>
+  <Tab title="UserEntity">
+    ```kotlin
+    // data/local/entities/UserEntity.kt
+    @Entity(tableName = "users")
+    data class UserEntity(
+        @PrimaryKey
+        val idUsuario: String,
+        val email: String,
+        val name: String,
+        val lastName: String,
+        val currentLevel: Int = 1,
+        val currentXp: Int = 0
+    )
+    ```
+  </Tab>
+  <Tab title="ProgressEntity">
+    ```kotlin
+    // data/local/entities/ProgressEntity.kt
+    @Entity(
+        tableName = "progress",
+        foreignKeys = [
+            ForeignKey(
+                entity = UserEntity::class,
+                parentColumns = ["idUsuario"],
+                childColumns = ["userId"],
+                onDelete = ForeignKey.CASCADE
+            )
+        ],
+        indices = [Index("userId")]
+    )
+    data class ProgressEntity(
+        @PrimaryKey(autoGenerate = true)
+        val id: Long = 0,
+        val userId: String,
+        val level: Int,
+        val xp: Int,
+        val weight: Float,
+        val bmi: Float,
+        val date: Long,
+        val streakDays: Int = 0
+    )
+    ```
+
+    `ProgressEntity` has a foreign key to `users.idUsuario` with `CASCADE` deletion, so removing a user automatically cleans up all associated progress rows. An index on `userId` keeps per-user queries fast.
+  </Tab>
+</Tabs>
+
+### DAO interfaces
+
+DAOs define the SQL operations Room executes. They use Kotlin `suspend` functions for one-shot writes and `Flow` for reactive reads that re-emit whenever the underlying table changes.
+
+<Tabs>
+  <Tab title="UserDao">
+    ```kotlin
+    // data/local/dao/UserDao.kt
+    @Dao
+    interface UserDao {
+        @Insert(onConflict = OnConflictStrategy.REPLACE)
+        suspend fun insertUser(user: UserEntity)
+
+        @Query("SELECT * FROM users WHERE idUsuario = :uid LIMIT 1")
+        fun getUserStream(uid: String): Flow<UserEntity?>
+
+        @Query("SELECT * FROM users WHERE idUsuario = :uid LIMIT 1")
+        suspend fun getUserById(uid: String): UserEntity?
+
+        @Query("SELECT * FROM users")
+        suspend fun getAllUsers(): List<UserEntity>
+
+        @Query("UPDATE users SET currentXp = :xp, currentLevel = :level WHERE idUsuario = :uid")
+        suspend fun updateUserXpAndLevel(uid: String, xp: Int, level: Int)
+
+        @Delete
+        suspend fun deleteUser(user: UserEntity)
+
+        @Query("DELETE FROM users")
+        suspend fun deleteAllUsers()
+    }
+    ```
+  </Tab>
+  <Tab title="ProgressDao">
+    ```kotlin
+    // data/local/dao/ProgressDao.kt
+    @Dao
+    interface ProgressDao {
+
+        @Query("SELECT * FROM progress WHERE userId = :uid LIMIT 1")
+        fun getProgresoStream(uid: String): Flow<ProgressEntity?>
+
+        @Query("SELECT * FROM progress WHERE userId = :uid LIMIT 1")
+        suspend fun getProgressByUser(uid: String): ProgressEntity?
+
+        @Query("SELECT * FROM progress WHERE userId = :uid AND date = :date LIMIT 1")
+        suspend fun getProgressByDate(uid: String, date: Long): ProgressEntity?
+
+        @Query("SELECT SUM(xp) FROM progress WHERE userId = :uid")
+        suspend fun getTotalXp(uid: String): Int?
+
+        @Insert(onConflict = OnConflictStrategy.REPLACE)
+        suspend fun insertProgress(progress: ProgressEntity)
+
+        @Query("UPDATE progress SET xp = xp + :xp WHERE userId = :uid AND date = :date")
+        suspend fun addXpHoy(uid: String, xp: Int, date: Long)
+
+        @Query("UPDATE progress SET level = :level WHERE userId = :uid")
+        suspend fun updateLevel(uid: String, level: Int)
+
+        @Query("UPDATE progress SET bmi = :bmi WHERE userId = :uid")
+        suspend fun updateBmi(uid: String, bmi: Double)
+
+        @Query("UPDATE progress SET streakDays = :streak WHERE userId = :uid")
+        suspend fun updateStreak(uid: String, streak: Int)
+
+        @Query("UPDATE progress SET streakDays = 0 WHERE userId = :uid")
+        suspend fun resetStreak(uid: String)
+    }
+    ```
+
+    `addXpHoy` increments XP for a specific calendar day using the epoch-millisecond `date` column. This allows `AgregarXpUseCase` to create a new daily row or accumulate XP on an existing one without a read-modify-write race condition.
+  </Tab>
+</Tabs>
+
+<Info>
+  Room emits a new value from every `Flow` query whenever any row in that table changes, even from a different DAO method. Subscribe once in a ViewModel using `collectAsStateWithLifecycle` and the UI updates automatically.
+</Info>
+
+## Remote storage with Firebase
+
+### FirebaseAuthDataSource
+
+`FirebaseAuthDataSource` wraps `FirebaseAuth` and the Credential Manager SDK for Google Sign-In. It returns `Result<User>` so callers never handle Firebase exceptions directly.
+
+```kotlin
+// data/remote/firebase/FirebaseAuthDataSource.kt
+@Singleton
+class FirebaseAuthDataSource @Inject constructor(
+    private val auth: FirebaseAuth,
+    private val credentialManager: CredentialManager
+) {
+    val isLoggedInFlow: Flow<Boolean> = callbackFlow {
+        val listener = FirebaseAuth.AuthStateListener {
+            trySend(it.currentUser != null)
+        }
+        auth.addAuthStateListener(listener)
+        awaitClose { auth.removeAuthStateListener(listener) }
+    }
+
+    suspend fun login(email: String, password: String): Result<User> {
+        return try {
+            val result = auth.signInWithEmailAndPassword(email, password).await()
+            val user = result.user?.toDomain() ?: throw Exception("Error al obtener usuario")
+            Result.success(user)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(e)
+        }
+    }
+
+    suspend fun signInWithGoogle(context: Context): Result<User> {
+        return try {
+            val googleIdOption = GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(false)
+                .setServerClientId(WEB_CLIENT_ID)
+                .setAutoSelectEnabled(true)
+                .build()
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(googleIdOption)
+                .build()
+            val result = credentialManager.getCredential(context, request)
+            val credential = result.credential
+            if (credential is GoogleIdTokenCredential) {
+                val googleCredential = GoogleAuthProvider.getCredential(credential.idToken, null)
+                val authResult = auth.signInWithCredential(googleCredential).await()
+                val user = authResult.user?.toDomain() ?: throw Exception("Error con Firebase")
+                Result.success(user)
+            } else {
+                Result.failure(Exception("Tipo de credencial no válido"))
+            }
+        } catch (e: GetCredentialException) {
+            Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun getCurrentUserId(): String? = auth.currentUser?.uid
+    fun signOut() = auth.signOut()
+}
+```
+
+`isLoggedInFlow` uses `callbackFlow` to wrap Firebase's listener-based auth state into a coroutine `Flow`. This allows `AppNavigation` to reactively gate screens based on authentication state.
+
+### Repository implementations
+
+Repository implementations sit between domain interfaces and data sources. They decide whether to read from Room, from Firebase, or both.
+
+```kotlin
+// data/repository/AuthRepositoryImpl.kt
+@Singleton
+class AuthRepositoryImpl @Inject constructor(
+    private val firebaseAuthDataSource: FirebaseAuthDataSource
+) : AuthRepository {
+
+    override val isUserLoggedInFlow: Flow<Boolean>
+        get() = firebaseAuthDataSource.isLoggedInFlow
+
+    override suspend fun register(user: User, password: String): Result<User> {
+        return firebaseAuthDataSource.register(user, password)
+    }
+
+    override suspend fun login(email: String, password: String): Result<User> {
+        return firebaseAuthDataSource.login(email, password)
+    }
+
+    override suspend fun signInWithGoogle(context: Context): Result<User> {
+        return try {
+            firebaseAuthDataSource.signInWithGoogle(context)
+        } catch (e: ApiException) {
+            Result.failure(Exception("Error de Google Status: ${e.statusCode}"))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override fun signOut() = firebaseAuthDataSource.signOut()
+
+    override fun getCurrentUserId(): String? =
+        firebaseAuthDataSource.getCurrentUserId()
+}
+```
+
+## Mapper pattern
+
+Mappers are top-level extension functions (no class, no state) that convert between the storage format and the domain model. They live in `data/mapper/` and are the only place that references both a Room entity and a domain class simultaneously.
+
+```kotlin
+// data/mapper/UserMapper.kt
+
+// Room entity → domain model
+fun UserEntity.toDomain() = User(
+    idUsuario = idUsuario,
+    email = email,
+    name = name,
+    lastName = lastName,
+    currentLevel = currentLevel,
+    currentXp = currentXp
+)
+
+// Domain model → Room entity
+fun User.toEntity() = UserEntity(
+    idUsuario = idUsuario,
+    email = email,
+    name = name,
+    lastName = lastName,
+    currentLevel = currentLevel,
+    currentXp = currentXp
+)
+
+// Firebase user → domain model (used directly inside FirebaseAuthDataSource)
+fun FirebaseUser.toDomain(): User = User(
+    idUsuario = uid,
+    email = email ?: "",
+    name = displayName ?: "Usuario Vita",
+    lastName = "",
+    currentLevel = 1,
+    currentXp = 0
+)
+```
+
+<Warning>
+  Never call a mapper from a ViewModel or use case. Mappers belong exclusively in the data layer. If a use case receives a `UserEntity`, it means the boundary has been crossed incorrectly.
+</Warning>
+
+## Local-first strategy
+
+Vita treats Room as the primary source of truth for all gamification data. The overall strategy is:
+
+<Steps>
+  <Step title="Read from Room first">
+    All queries return Room data immediately. `Flow`-backed queries update the UI in real time as local rows change.
+  </Step>
+  <Step title="Write to Room on every mutation">
+    Use cases call `insertarProgreso`, `addXpHoy`, `updateReto`, and similar DAO methods. Changes persist locally regardless of network state.
+  </Step>
+  <Step title="Sync to Firestore optionally">
+    `FirestoreDataSource` can push user profile and progress snapshots to Firestore for cross-device backup. This sync is additive — the app functions fully without it.
+  </Step>
+  <Step title="Firebase Auth is the identity source">
+    Authentication always goes through Firebase. The UID returned by `FirebaseAuth` is used as the primary key in every Room table, so local and remote data share the same identity.
+  </Step>
+</Steps>

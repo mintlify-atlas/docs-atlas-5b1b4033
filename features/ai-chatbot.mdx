@@ -1,0 +1,86 @@
+---
+title: "AI nutrition chatbot powered by Gemini"
+description: "Vita's AI chatbot uses your weight, age, and allergy profile to deliver personalized nutrition advice through a Gemini-powered conversational interface."
+keywords: ["AI chatbot", "Gemini", "nutrition advice", "ChatMessage", "SendChatMessageUseCase", "personalized"]
+---
+
+Vita includes a conversational AI chatbot that answers nutrition and wellness questions tailored specifically to you. Before your message reaches the AI model, Vita enriches the prompt with data from your profile — your current weight, age, food allergies, and dietary preferences — so every response is relevant to your actual situation rather than generic.
+
+The chatbot is accessible from anywhere in the app via the floating action button (`ChatBotFab`) on the home screen.
+
+## The ChatMessage model
+
+Each turn in the conversation is stored as a `ChatMessage` domain object. Messages are persisted in Room so your conversation history survives app restarts.
+
+```kotlin
+// ChatMessage.kt
+data class ChatMessage(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val sender: String,   // "user" or "bot"
+    val content: String,  // The text of the message
+    val timestamp: Long = System.currentTimeMillis()
+)
+```
+
+| Field | Values | Description |
+|-------|--------|-------------|
+| `id` | UUID string | Unique identifier auto-generated per message |
+| `sender` | `"user"` or `"bot"` | Determines message alignment in the chat UI |
+| `content` | Free text | The actual question or AI response |
+| `timestamp` | Unix millis | Used to sort and display messages chronologically |
+
+## Prompt enrichment flow
+
+The chatbot's usefulness depends on context. `EnviarMensajeChatUseCase` handles the full enrichment pipeline before any message is sent to the AI backend.
+
+<Steps>
+  <Step title="User submits a message">
+    The `ChatBotScreen` captures the text and calls `ChatBotViewModel.sendMessage(text)`, which constructs a `ChatMessage` with `sender = "user"` and the current timestamp.
+  </Step>
+  <Step title="Profile data is fetched">
+    `ChatRepositoryImpl` reads the user's `Profile` (weight, height, age, BMI) and `FoodPreference` (allergies, dietary preferences) from Room before building the API request.
+  </Step>
+  <Step title="Prompt is enriched">
+    The repository prepends a system context block to the conversation. This block includes fields such as `peso` (weight in kg), `edad` (age), and `alergias` (allergy list) so the model understands who it is speaking with. The user's message is appended after the context.
+  </Step>
+  <Step title="AI response is returned">
+    The enriched request is sent to the Gemini-powered backend via `ChatApi`. The response is parsed into a `ChatMessage` with `sender = "bot"` and persisted in Room via `ChatMessageMapper`.
+
+    ```kotlin
+    // SendChatMessageUseCase.kt (EnviarMensajeChatUseCase)
+    class EnviarMensajeChatUseCase @Inject constructor(
+        private val repository: ChatRepository
+    ) {
+        suspend operator fun invoke(message: ChatMessage): ChatMessage {
+            return repository.sendMessage(message)
+        }
+    }
+    ```
+  </Step>
+  <Step title="History is displayed">
+    `ChatBotViewModel` collects the full message history as a `Flow<List<ChatMessage>>` from `ChatRepository.getChatHistory()`. The screen renders user messages on the right and bot responses on the left.
+  </Step>
+</Steps>
+
+## What the chatbot can answer
+
+The chatbot is optimized for nutrition and wellness questions in the context of your personal health data. Example question categories:
+
+<CardGroup cols={2}>
+  <Card title="Meal suggestions" icon="utensils">
+    Ask for breakfast, lunch, or dinner ideas that respect your allergies and calorie targets. The model knows your `alergias` list and avoids flagged ingredients.
+  </Card>
+  <Card title="Calorie guidance" icon="chart-bar">
+    Request a daily calorie budget based on your weight, age, and activity level. The model uses your `peso` and profile data to size the recommendation.
+  </Card>
+  <Card title="Nutrient questions" icon="leaf">
+    Ask about specific nutrients, vitamins, or food groups. The model provides general guidance alongside personalised suggestions based on your `preferenciaSaludable` flag.
+  </Card>
+  <Card title="Habit coaching" icon="star">
+    Ask for tips on maintaining streaks, hydration schedules, or how to reach the next level faster. The chatbot can reference your gamification progress to motivate you.
+  </Card>
+</CardGroup>
+
+<Warning>
+  The chatbot provides informational nutrition guidance only. It is not a substitute for advice from a registered dietitian or medical professional. Always consult a qualified healthcare provider before making significant dietary changes.
+</Warning>

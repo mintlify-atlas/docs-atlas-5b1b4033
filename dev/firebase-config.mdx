@@ -1,0 +1,199 @@
+---
+title: 'Configure Firebase for Vita'
+description: 'Create a Firebase project, register the Android app, enable Auth and Firestore, and place google-services.json so Vita can build and run.'
+keywords: ['firebase', 'google-services.json', 'authentication', 'firestore', 'crashlytics', 'android', 'vita']
+icon: 'flame'
+---
+
+Vita depends on Firebase for user authentication (email/password and Google Sign-In) and Firestore as its cloud database. Before you can build the app locally, you need a Firebase project linked to the `com.example.vita` application ID and a valid `google-services.json` placed in the `app/` directory. This page covers the complete setup from a developer's perspective.
+
+<Warning>
+  Never commit `google-services.json` to a public repository. It contains your Firebase project's API keys and configuration. Add it to `.gitignore` immediately after downloading it. If you accidentally expose it, rotate the affected keys in the Google Cloud Console and generate a new configuration file.
+</Warning>
+
+## How Firebase integrates with the build
+
+Vita applies two Firebase-related Gradle plugins. The root `build.gradle.kts` declares them (without applying them):
+
+```kotlin
+// build.gradle.kts (root)
+plugins {
+    alias(libs.plugins.google.services) apply false      // 4.4.2
+    alias(libs.plugins.firebase.crashlytics) apply false  // 3.0.2
+}
+```
+
+The `app/build.gradle.kts` applies them to the `:app` module:
+
+```kotlin
+// app/build.gradle.kts
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.hilt.android)
+    alias(libs.plugins.google.services)       // reads google-services.json
+    alias(libs.plugins.ksp)
+    alias(libs.plugins.kotlin.serialization)
+}
+```
+
+The `google-services` plugin reads `app/google-services.json` at build time and generates a `google-services.xml` resource file that the Firebase SDKs consume at runtime. Without the JSON file present, the plugin throws a build error during the `processDebugGoogleServices` task.
+
+## Setup steps
+
+<Steps>
+  <Step title="Create a Firebase project">
+    1. Open the [Firebase Console](https://console.firebase.google.com) and sign in with a Google account.
+    2. Click **Add project** and give it a name (for example, `vita-dev`).
+    3. Decide whether to enable Google Analytics — it is used in Vita (`firebase-analytics` is declared as a dependency), so enable it and link it to a Google Analytics account.
+    4. Click **Create project** and wait for provisioning to complete.
+  </Step>
+
+  <Step title="Register the Android app">
+    1. From the project overview, click the **Android** icon to add an Android app.
+    2. Enter the package name exactly as it appears in `app/build.gradle.kts`:
+
+       ```
+       com.example.vita
+       ```
+
+    3. Optionally enter an app nickname (for example, `Vita Android`) and your SHA-1 debug certificate fingerprint. The SHA-1 is **required** for Google Sign-In to work.
+
+       ```bash
+       # Get your debug SHA-1
+       keytool -list -v \
+         -keystore ~/.android/debug.keystore \
+         -alias androiddebugkey \
+         -storepass android \
+         -keypass android
+       ```
+
+    4. Click **Register app**.
+  </Step>
+
+  <Step title="Download google-services.json">
+    After registering the app, the Firebase Console prompts you to download `google-services.json`. Download it and place it in the `app/` directory of the Vita project:
+
+    ```bash
+    # From the project root
+    cp ~/Downloads/google-services.json app/google-services.json
+    ```
+
+    Confirm the file is in the right place:
+
+    ```
+    Vita/
+    ├── app/
+    │   ├── google-services.json   ← here
+    │   ├── build.gradle.kts
+    │   └── src/
+    ├── build.gradle.kts
+    └── settings.gradle.kts
+    ```
+
+    <Tip>
+      If you are working in a team, store `google-services.json` in a shared secrets manager (for example, 1Password, Doppler, or a private CI/CD secret) rather than sending it over chat or email.
+    </Tip>
+  </Step>
+
+  <Step title="Enable Authentication providers">
+    In the Firebase Console, go to **Authentication → Sign-in method** and enable the providers Vita uses:
+
+    <Tabs>
+      <Tab title="Email/Password">
+        1. Click **Email/Password** in the provider list.
+        2. Toggle **Enable** on.
+        3. Leave **Email link (passwordless sign-in)** disabled unless you add that flow.
+        4. Click **Save**.
+      </Tab>
+      <Tab title="Google Sign-In">
+        1. Click **Google** in the provider list.
+        2. Toggle **Enable** on.
+        3. Set a public-facing project support email.
+        4. Click **Save**.
+
+        Google Sign-In also requires your SHA-1 fingerprint to be registered with the app (done in the previous step). Add SHA-1 fingerprints for each environment (debug, release, CI) under **Project settings → Your apps → SHA certificate fingerprints**.
+      </Tab>
+    </Tabs>
+
+    Vita's `di/AppModule.kt` (the `AuthModule` object) provisions `FirebaseAuth` as a Hilt singleton:
+
+    ```kotlin
+    @Provides
+    @Singleton
+    fun provideFirebaseAuth(): FirebaseAuth = FirebaseAuth.getInstance()
+    ```
+
+    `FirebaseAuth.getInstance()` resolves the project configuration from the generated `google-services.xml` resource at runtime.
+  </Step>
+
+  <Step title="Create the Firestore database">
+    Go to **Firestore Database** in the Firebase Console and click **Create database**.
+
+    1. Choose a location closest to your target users.
+    2. Start in **test mode** for local development (rules allow all reads and writes for 30 days). Before shipping, replace test rules with production security rules that scope access by authenticated user ID.
+
+    Vita's `FirestoreDataSource` uses Firestore to sync user data to the cloud and support optional offline persistence.
+  </Step>
+
+  <Step title="Run a Gradle sync and verify the build">
+    With `google-services.json` in place and Firebase services enabled, trigger a Gradle sync in Android Studio (**File → Sync Project with Gradle Files**). The `processDebugGoogleServices` task should complete without errors.
+
+    Run the app and verify Firebase initializes correctly by checking Logcat for output from `FirebaseApp`:
+
+    ```bash
+    adb logcat | grep FirebaseApp
+    ```
+
+    A successful initialization logs a line similar to:
+
+    ```
+    I FirebaseApp: Firebase API initialized
+    ```
+  </Step>
+</Steps>
+
+## Required Firebase services summary
+
+| Service | Plan | Used for |
+|---------|------|---------|
+| Firebase Authentication | Free (Spark) | Email/password login, Google Sign-In |
+| Cloud Firestore | Free tier (1 GiB storage) | Cloud sync of user profiles, progress, and challenges |
+| Firebase Analytics | Free | Usage events and crash-linked analytics |
+| Firebase Crashlytics | Free | Crash reporting (plugin `3.0.2`) |
+
+<Note>
+  Crashlytics is configured as a Gradle plugin (`alias(libs.plugins.firebase.crashlytics)`) but its runtime SDK (`firebase-crashlytics`) is not yet listed explicitly in `libs.versions.toml`. It is available through the Firebase BOM — add `implementation(libs.firebase.crashlytics)` to `app/build.gradle.kts` once you are ready to enable crash reporting.
+</Note>
+
+## Keeping google-services.json out of version control
+
+Add the following entry to your `.gitignore` at the project root if it is not already present:
+
+```bash
+# .gitignore
+app/google-services.json
+```
+
+For CI/CD pipelines (GitHub Actions, Bitrise, etc.), base64-encode the file and store it as a secret. Decode it into `app/` as a build step before running Gradle:
+
+```bash
+# Example GitHub Actions step
+- name: Write google-services.json
+  run: echo "${{ secrets.GOOGLE_SERVICES_JSON }}" | base64 --decode > app/google-services.json
+```
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="Build fails with 'File google-services.json is missing'">
+    The `google-services` Gradle plugin cannot find the configuration file. Confirm `app/google-services.json` exists and that the `packageName` field inside the file matches `com.example.vita`.
+  </Accordion>
+  <Accordion title="Google Sign-In returns error code 10 (DEVELOPER_ERROR)">
+    This means the SHA-1 fingerprint registered in Firebase does not match the keystore used to sign the running APK. Add the correct SHA-1 in **Firebase Console → Project settings → Your apps → SHA certificate fingerprints** and download a fresh `google-services.json`.
+  </Accordion>
+  <Accordion title="FirebaseFirestoreException: PERMISSION_DENIED">
+    Your Firestore security rules are blocking the operation. In test mode, rules expire after 30 days. Go to **Firestore → Rules** in the console and update the expiry date or deploy production rules scoped to `request.auth.uid`.
+  </Accordion>
+</AccordionGroup>

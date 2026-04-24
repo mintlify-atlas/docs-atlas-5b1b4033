@@ -1,0 +1,203 @@
+---
+title: 'Integrating Godot mini-games in Vita'
+description: 'Vita launches Godot mini-games by package name, bridges results through a shared in-memory buffer, and awards XP via the domain layer use case.'
+icon: 'gamepad-2'
+---
+
+Vita runs its mini-games as a fully separate Android application built with Godot Engine. When the user taps **Play** from the Game screen, Vita launches the Godot app by package name, the game runs independently, and a lightweight plugin writes the outcome into a shared in-memory buffer. When the user returns to Vita, `GameViewModel` reads the buffer and triggers the domain-layer use case that persists the result and credits XP to the player's profile.
+
+## Architecture overview
+
+<CardGroup cols={2}>
+  <Card title="GodotVitaPlugin" icon="plug">
+    A `GodotPlugin` subclass registered as `GodotAndroid` inside the Godot project. It exposes a `saveGameResult` method that Godot calls via `plugin.call(...)`.
+  </Card>
+  <Card title="GameResultBuffer" icon="database">
+    A Kotlin singleton that holds the last result string (`"GANASTE"` / `null`) in memory while the user transitions back from the Godot app to Vita.
+  </Card>
+  <Card title="GameViewModel" icon="layers">
+    Launches the game with `abrirJuego()` and checks `GameResultBuffer` with `verificarResultadoTrasRegresar()` once the activity resumes.
+  </Card>
+  <Card title="ProcesarResultadoJuegoUseCase" icon="zap">
+    Converts the raw result string into a `GameResult` domain object, persists it via `GameRepository`, and credits the earned XP to the user.
+  </Card>
+</CardGroup>
+
+## Game constants
+
+`GameConfig` centralises all XP values and daily limits so that balancing changes require edits in one place.
+
+```kotlin GameConfig.kt
+object GameConfig {
+    // Puntos de Experiencia (XP)
+    const val XP_RETO_DIARIO = 80
+    const val XP_RETO_SEMANAL = 400
+    const val XP_MINIJUEGO_GODOT = 170
+
+    // Límites Diarios
+    const val MAX_RETOS_DIARIOS = 4
+    const val MAX_RETOS_SEMANALES = 5 // 2 a 5 por semana
+}
+```
+
+## GameResult domain model
+
+Each completed game session is stored as a `GameResult` in the local Room database.
+
+```kotlin GameResult.kt
+/**
+ * Resultados de minijuegos Godot.
+ */
+data class GameResult(
+    val id: Long = 0,
+    val userId: String,
+    val name: String,      // Nombre del evento
+    val weight: Int,       // Peso o importancia del evento.
+    val xpEarned: Int,     // Experiencia ganada por el evento.
+    val date: Long
+)
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `Long` | Auto-generated primary key (Room). |
+| `userId` | `String` | Firebase UID of the player. |
+| `name` | `String` | Identifier for the game event (e.g. `"AtrapaSalud"`). |
+| `weight` | `Int` | Relative importance of the event — used for leaderboard weighting. |
+| `xpEarned` | `Int` | XP credited to the user's progress profile. |
+| `date` | `Long` | Unix timestamp (milliseconds) when the result was recorded. |
+
+## GodotVitaPlugin — the Godot-to-Android bridge
+
+`GodotVitaPlugin` extends `GodotPlugin` and is registered under the name `GodotAndroid`. From GDScript you call `Engine.get_singleton("GodotAndroid").saveGameResult(gameName, result)` to push a result to Android.
+
+```kotlin GodotVitaPlugin.kt
+class GodotVitaPlugin(godot: Godot) : GodotPlugin(godot) {
+
+    // Este nombre DEBE ser idéntico al que pusiste en Godot
+    override fun getPluginName() = "GodotAndroid"
+
+    // Esta función es la que llama tu código: plugin.call("saveGameResult", ...)
+    @UsedByGodot
+    fun saveGameResult(gameName: String, result: String) {
+        Log.d("GodotVita", "Recibido desde Godot: Juego $gameName, Resultado: $result")
+
+        // Aquí guardamos el resultado para que Vita lo use
+        // Lo ideal es mandarlo a un Singleton o guardar en SharedPreferences
+        GameResultBuffer.ultimoResultado = result
+    }
+}
+
+// Objeto temporal para guardar el resultado mientras volvemos a la app
+object GameResultBuffer {
+    var ultimoResultado: String? = null
+}
+```
+
+<Note>
+The `@UsedByGodot` annotation tells the Godot Android plugin system that this method is callable from GDScript. Without it, calls from Godot will silently fail.
+</Note>
+
+## Launching the game and reading results
+
+`GodotLauncher` and `GodotResultContract` are stubs that are intended to encapsulate the Activity Result API flow. In the current implementation, `GameViewModel` handles the launch and result-check directly.
+
+```kotlin GameViewModel.kt
+@HiltViewModel
+class GameViewModel @Inject constructor(
+    private val procesarResultadoJuegoUseCase: ProcesarResultadoJuegoUseCase
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(GameUiState())
+    val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
+
+    fun abrirJuego(context: Context) {
+        val packageName = "com.example.atrapasalud"
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+
+        if (intent != null) {
+            GameResultBuffer.ultimoResultado = null // Limpiar antes de empezar
+            context.startActivity(intent)
+        } else {
+            Log.e("Vita", "El juego no está instalado")
+            _uiState.update { it.copy(mensajeResultado = "Error: El juego no está instalado") }
+        }
+    }
+
+    fun verificarResultadoTrasRegresar() {
+        viewModelScope.launch {
+            val resultadoString = GameResultBuffer.ultimoResultado
+
+            if (resultadoString != null) {
+                // Llamamos al UseCase pasando el String
+                procesarResultadoJuegoUseCase(resultadoString)
+
+                // Actualizamos la UI
+                _uiState.update {
+                    it.copy(mensajeResultado = "¡Procesado: $resultadoString!")
+                }
+
+                // Importante: Limpiar el buffer
+                GameResultBuffer.ultimoResultado = null
+            }
+        }
+    }
+}
+```
+
+## ProcessGameResultUseCase — awarding XP
+
+`ProcesarResultadoJuegoUseCase` is the domain-layer entry point for converting a raw result string into a persisted record and updating the user's XP.
+
+```kotlin ProcesarResultadoJuegoUseCase.kt
+class ProcesarResultadoJuegoUseCase @Inject constructor(
+    private val authRepository: AuthRepository,
+    private val gameRepository: GameRepository
+) {
+    suspend operator fun invoke(resultadoGodot: String) {
+        val uid = authRepository.getCurrentUserId() ?: return
+
+        // 1. Determinar cuánta XP ganó
+        val xpGanada = if (resultadoGodot == "GANASTE") 50 else 0
+
+        // 2. Construir el objeto de resultado
+        val nuevoResultado = GameResult(
+            id = 0,
+            userId = uid,
+            name = "AtrapaSalud",
+            weight = 10,
+            xpEarned = xpGanada,
+            date = System.currentTimeMillis()
+        )
+
+        // 3. Guardar el historial en la base de datos
+        gameRepository.saveGameResult(nuevoResultado)
+
+        // 4. Si ganó, actualizar la XP global del usuario usando el GameRepository
+        if (xpGanada > 0) {
+            gameRepository.addXpToUser(uid, xpGanada)
+        }
+    }
+}
+```
+
+## End-to-end flow
+
+<Steps>
+  <Step title="Launch game">
+    The user taps **Play** on the Game screen. `GameViewModel.abrirJuego()` clears `GameResultBuffer.ultimoResultado`, resolves the Godot app's launch intent by package name (`com.example.atrapasalud`), and calls `context.startActivity(intent)`. If the package is not installed, an error message is surfaced in the UI state.
+  </Step>
+  <Step title="Game runs">
+    The Godot application runs as a fully independent Android process. When the mini-game ends, GDScript calls `Engine.get_singleton("GodotAndroid").saveGameResult(gameName, result)`. `GodotVitaPlugin.saveGameResult()` receives the call and writes the result string (e.g. `"GANASTE"`) into `GameResultBuffer.ultimoResultado`.
+  </Step>
+  <Step title="Result returned">
+    The user returns to Vita (via the Android back stack). The Game screen calls `GameViewModel.verificarResultadoTrasRegresar()`, which reads `GameResultBuffer.ultimoResultado`. If a non-null value is found, it is passed to `ProcesarResultadoJuegoUseCase` and the buffer is cleared.
+  </Step>
+  <Step title="XP awarded">
+    `ProcesarResultadoJuegoUseCase` determines the XP earned (50 XP for `"GANASTE"`, 0 otherwise), builds a `GameResult` domain object, persists it with `GameRepository.saveGameResult()`, and credits the XP to the user's progress profile via `GameRepository.addXpToUser()`. The updated XP is reflected the next time the Progress screen loads.
+  </Step>
+</Steps>
+
+<Warning>
+`GameResultBuffer` is an in-process singleton. If the Android OS kills the Vita process while the user is in the Godot app (low-memory condition), the buffer will be empty when Vita restarts. Consider persisting the result to `SharedPreferences` inside `GodotVitaPlugin.saveGameResult()` for production robustness.
+</Warning>

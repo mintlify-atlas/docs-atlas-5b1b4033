@@ -1,0 +1,97 @@
+---
+title: "Earn XP through Godot mini-games"
+description: "Vita embeds Godot Engine mini-games natively on Android. Each session returns a GameResult with XP and achievement data credited to your profile."
+keywords: ["mini-games", "Godot", "GameResult", "xpEarned", "GodotLauncher", "GodotResultContract", "XP"]
+---
+
+Vita ships with mini-games built in the Godot game engine and embedded directly inside the Android app. Playing a game is not just for fun — every session produces a `GameResult` that awards XP and can unlock achievements. The integration uses Android's Activity Result API so the game runs in its own context and hands control back to Vita when it finishes.
+
+## How the Godot integration works
+
+Godot runs as a native Android component alongside Vita's Jetpack Compose UI. The `GodotLauncher` class is responsible for starting the game, and `GodotResultContract` defines the contract for receiving the outcome once the session ends.
+
+```kotlin
+// godot/GodotLauncher.kt
+// Initialises the Godot engine, passes any required parameters,
+// and manages the game's Android lifecycle.
+class GodotLauncher { ... }
+
+// godot/GodotResultContract.kt
+// Implements ActivityResultContract to parse the result bundle
+// returned by Godot when the player exits or completes a game.
+class GodotResultContract { ... }
+```
+
+The home screen triggers a game session from the `CardGame` component:
+
+```kotlin
+// HomeScreen.kt
+CardGame(
+    titulo = "Minijuego de Velocidad",
+    descripcion = "¡Gana XP extra completando tus retos diarios!",
+    onclic = {
+        viewModel.ganarExperiencia("GODOT")
+    }
+)
+```
+
+`GameViewModel` receives the returned `GameResult` through `GodotResultContract`, then calls `ProcessGameResultUseCase` to persist the result and credit XP.
+
+## The GameResult model
+
+```kotlin
+// GameResult.kt
+data class GameResult(
+    val id: Long = 0,
+    val userId: String,
+    val name: String,     // Name of the game event or session
+    val weight: Int,      // Relative weight / difficulty of the event
+    val xpEarned: Int,    // XP awarded to the user for this result
+    val date: Long        // Timestamp (millis) when the result was recorded
+)
+```
+
+| Field | Description |
+|-------|-------------|
+| `name` | Identifies which game or event produced the result |
+| `weight` | Difficulty or importance factor; higher weight events may unlock better achievements |
+| `xpEarned` | XP credited to the user's daily progress via `AgregarXpUseCase` |
+| `date` | Stored as a Unix timestamp and used to correlate with the daily `Progress` snapshot |
+
+## How games award XP and achievements
+
+<Steps>
+  <Step title="Game session starts">
+    `GodotLauncher` initialises the Godot runtime and launches the selected mini-game. The user plays until the game session ends naturally (win, loss, or time expiry).
+  </Step>
+  <Step title="Result returned">
+    When the game exits, `GodotResultContract` parses the result bundle into a `GameResult` object. The bundle includes the game name, difficulty weight, and the XP value computed by the game logic itself.
+  </Step>
+  <Step title="Result persisted">
+    `ProcessGameResultUseCase` calls `GamesRepository.saveGameResult()`, which writes the result to the `GameResultEntity` table in Room via `GameResultDao`.
+  </Step>
+  <Step title="XP and achievements credited">
+    The use case then calls `AgregarXpUseCase` with the `xpEarned` value. If the result includes an achievement identifier (tracked via `Achievement.unlocked`), the corresponding `Achievement` row is updated and a notification is dispatched.
+  </Step>
+</Steps>
+
+## Achievements
+
+Game results can unlock achievements stored in the `Achievement` model:
+
+```kotlin
+// Achievement.kt
+data class Achievement(
+    val id: Long,
+    val userId: String,
+    val name: String,
+    val description: String,
+    val unlocked: Boolean   // false until the achievement condition is met
+)
+```
+
+Unlocked achievements appear in the **Progress** screen's achievement gallery, rendered by `AchievementCard`. The `DailyAchievementsChart` on the same screen shows how many achievements you unlocked per day over the past week.
+
+<Info>
+  Game results are stored locally in Room and do not require a network connection. XP earned offline syncs to Firestore the next time the device is online.
+</Info>

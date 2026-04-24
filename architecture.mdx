@@ -1,0 +1,328 @@
+---
+title: "Vita app architecture overview"
+description: "An overview of Vita's Clean Architecture layers — UI, Domain, and Data — with MVVM, Hilt DI, Room, Firebase, and Godot integration."
+---
+
+Vita is built on Clean Architecture with the MVVM presentation pattern. The codebase is divided into three clearly bounded layers — UI, Domain, and Data — that can be understood, tested, and modified independently. Hilt manages dependency injection throughout, ensuring that each layer only depends on the interfaces it needs rather than on concrete implementations. This document maps those layers to the actual files in the repository and explains how data flows through the entire system.
+
+## Layer diagram
+
+The following diagram shows the direction of dependencies between Vita's layers. Arrows point from dependent to dependency — the UI layer knows about the Domain layer, but the Domain layer knows nothing about UI or Data.
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  UI Layer  (ui/)                                                │
+│                                                                 │
+│  Screen Composables  ──►  ViewModels  ──►  Use Cases           │
+│  AppNavigation.kt          HomeViewModel     AgregarXpUseCase  │
+│  Routes.kt                 RetosViewModel    TrackStreakUseCase │
+│  BottomBar.kt              ProgressViewModel ObtenerRetosActivos│
+└───────────────────────────────┬─────────────────────────────────┘
+                                │ calls (via interfaces)
+┌───────────────────────────────▼─────────────────────────────────┐
+│  Domain Layer  (domain/)                                        │
+│                                                                 │
+│  Repository Interfaces        Domain Models                     │
+│  AuthRepository               User, Profile, Progress          │
+│  ChallengeRepository          Challenger, Achievement           │
+│  ProgresoRepository           Meal, GameResult, ChatMessage     │
+│  GamesRepository                                                │
+└───────────────────────────────┬─────────────────────────────────┘
+                                │ implemented by
+┌───────────────────────────────▼─────────────────────────────────┐
+│  Data Layer  (data/)                                            │
+│                                                                 │
+│  Repository Impls        Local (Room)      Remote               │
+│  AuthRepositoryImpl      AppDatabase       FirebaseAuthDataSource│
+│  ChallengeRepoImpl       DAOs              FirestoreDataSource   │
+│  ProgresoRepoImpl        Entities          ChatRemoteDataSource  │
+│  JuegosRepoImpl          Mappers           GodotRemoteDataSource │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+## UI layer
+
+The UI layer is built entirely with Jetpack Compose and Material 3. Each major screen has a paired ViewModel that holds state and exposes Kotlin `Flow` streams to the Composable.
+
+### Navigation
+
+Navigation is handled by `AppNavigation.kt`, a single `NavHost` that owns the entire navigation graph. It decides the start destination based on the `isLoggedIn` state from `AppStateViewModel`, which observes Firebase Auth in real time.
+
+```kotlin
+// ui/navigation/Routes.kt
+sealed class Routes(val route: String) {
+    // Authentication graph
+    object AuthGraph    : Routes("auth_graph")
+    object Login        : Routes("login")
+    object CreateAccount: Routes("create_account")
+
+    // Main app graph
+    object MainGraph : Routes("main_graph")
+    object Home      : Routes("home")
+    object Retos     : Routes("retos")
+    object Juegos    : Routes("juegos")
+    object Progreso  : Routes("progreso")
+    object Perfil    : Routes("perfil")
+}
+```
+
+The five main routes — `Home`, `Retos`, `Juegos`, `Progreso`, `Perfil` — are guarded by the `showBottomBar` check in `AppNavigation`. The `BottomBar` composable only renders when the current route is one of these five, so authentication screens always display without a bottom bar.
+
+```kotlin
+// ui/navigation/AppNavigation.kt (excerpt)
+val showBottomBar = currentRoute in listOf(
+    Routes.Home.route,
+    Routes.Retos.route,
+    Routes.Juegos.route,
+    Routes.Progreso.route,
+    Routes.Perfil.route
+)
+
+Scaffold(
+    bottomBar = { if (showBottomBar) BottomBar(navController = navController) }
+) { innerPadding ->
+    NavHost(
+        navController = navController,
+        startDestination = if (isLoggedIn) Routes.Home.route else Routes.Login.route,
+        modifier = Modifier.padding(innerPadding)
+    )
+}
+```
+
+### Entry point
+
+`MainActivity` is the single Activity. It is annotated with `@AndroidEntryPoint` to enable Hilt injection, applies `VitaTheme`, and calls `AppNavigation()`.
+
+```kotlin
+// MainActivity.kt
+@AndroidEntryPoint
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            VitaTheme {
+                AppNavigation()
+            }
+        }
+    }
+}
+```
+
+### Screen and ViewModel pattern
+
+Every screen follows the same pattern: a `*Screen.kt` Composable receives a ViewModel (injected with `hiltViewModel()`), collects its `Flow`-backed state with `collectAsState()`, and renders the UI. The ViewModel calls Use Cases — never repositories directly.
+
+<Note>
+  ViewModels are scoped to the navigation back-stack entry using `hiltViewModel()` inside each `composable {}` block. This means each screen gets its own ViewModel instance, which is destroyed when you navigate away and the entry is popped.
+</Note>
+
+## Domain layer
+
+The Domain layer contains no Android framework code. It defines the contracts (repository interfaces) and the business logic (use cases) that the UI layer depends on, using only pure Kotlin.
+
+### Domain models
+
+Domain models are simple immutable data classes. They are the canonical representation of application data — Room entities and Firestore documents are always mapped to these before being handed to the UI.
+
+| Model | Key fields |
+|---|---|
+| `User` | `idUsuario`, `email`, `name`, `lastName`, `currentLevel`, `currentXp` |
+| `Profile` | `height`, `weight`, `age`, `gender` |
+| `Progress` | `xp`, `level`, `streakDays`, `bmi`, `weight`, `date` |
+| `Challenger` | `name`, `description`, `type`, `targetValue`, `currentValue`, `status`, `deadline` |
+| `Achievement` | `name`, `description`, `unlocked` |
+| `Meal` | `name`, `calories`, `healthyScore`, `date` |
+| `GameResult` | `name`, `weight`, `xpEarned`, `date` |
+| `ChatMessage` | `content`, `sender`, `timestamp` |
+
+### Repository interfaces
+
+Repository interfaces declare what data operations are possible without specifying how they are performed. The domain layer only ever imports these interfaces, never the `*RepositoryImpl` classes in the Data layer.
+
+```kotlin
+// domain/repository/ProgresoRepository.kt (contract)
+interface ProgresoRepository {
+    fun getProgress(userId: String): Flow<Progress>
+    suspend fun addXp(userId: String, xp: Int): Result<Unit>
+    suspend fun updateLevel(userId: String): Result<Unit>
+    suspend fun trackStreak(userId: String): Result<Unit>
+    suspend fun resetStreak(userId: String): Result<Unit>
+}
+```
+
+Vita uses Kotlin's standard library `kotlin.Result<T>` throughout the domain and data layers to represent success or failure without throwing exceptions. `Result.success(value)` wraps a successful outcome; `Result.failure(exception)` wraps a failure.
+
+```kotlin
+// Example: usage in FirebaseAuthDataSource
+suspend fun login(email: String, password: String): Result<User> {
+    return try {
+        val result = auth.signInWithEmailAndPassword(email, password).await()
+        val user = result.user?.toDomain() ?: throw Exception("Error al obtener usuario")
+        Result.success(user)
+    } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        Result.failure(e)
+    }
+}
+```
+
+### Use cases
+
+Each use case is a single-purpose class with an `operator fun invoke()`. This makes call-site code read as a natural function call (`agregarXpUseCase(userId, xp)`) while remaining testable in isolation.
+
+```kotlin
+// domain/usecase/auth/SignInUseCase.kt
+class SignInUseCase @Inject constructor(
+    private val authRepository: AuthRepository
+) {
+    suspend operator fun invoke(email: String, password: String): Result<User> {
+        return authRepository.signIn(email, password)
+    }
+}
+```
+
+The level calculation use case (`ActualizarNivelUseCase`) applies the formula `nivel = sqrt(xp / constant)` every time XP is added, so level changes are always computed from the source of truth rather than stored as a derived value that can go stale.
+
+## Data layer
+
+The Data layer provides concrete implementations of the Domain repository interfaces. Each repository implementation (`*RepositoryImpl`) co-ordinates one or more data sources — local Room DAOs or remote Firebase/API clients — and uses Mapper objects to convert between data-layer representations and Domain models.
+
+### Local storage with Room
+
+Room is configured with KSP (not KAPT) for faster build times. `AppDatabase` declares all eight entities and exposes typed DAO accessors.
+
+| Entity | Table | Purpose |
+|---|---|---|
+| `UserEntity` | `users` | Core user identity |
+| `ProfileEntity` | `profiles` | Physical stats and BMI |
+| `FoodPreferenceEntity` | `food_preferences` | Allergies and dietary preferences |
+| `ProgressEntity` | `progress` | XP, level, streak, activity counters |
+| `MealEntity` | `meals` | Individual meal log entries |
+| `AchievementEntity` | `achievements` | Unlocked badges and trophies |
+| `ChallengeEntity` | `challenges` | Active and completed challenges |
+| `GameResultEntity` | `game_results` | Godot mini-game results |
+
+DAOs return `Flow<T>` for read operations so that Compose UI automatically recomposes when underlying data changes.
+
+```kotlin
+// data/local/dao/UserDao.kt (example pattern)
+@Dao
+interface UserDao {
+    @Query("SELECT * FROM users WHERE uid = :uid")
+    fun getUserById(uid: String): Flow<UserEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertUser(user: UserEntity)
+
+    @Update
+    suspend fun updateUser(user: UserEntity)
+}
+```
+
+### Mappers
+
+Every pair of Entity and Domain model has a corresponding Mapper object with `toDomain()` and `toEntity()` functions. This strict separation means the UI can never accidentally depend on database schema details.
+
+```kotlin
+// data/mapper/UserMapper.kt (example pattern)
+object UserMapper {
+    fun toDomain(entity: UserEntity): User = User(
+        uid      = entity.uid,
+        nombre   = entity.nombre,
+        apellido = entity.apellido,
+        email    = entity.email
+    )
+
+    fun toEntity(domain: User): UserEntity = UserEntity(
+        uid      = domain.uid,
+        nombre   = domain.nombre,
+        apellido = domain.apellido,
+        email    = domain.email
+    )
+}
+```
+
+### Remote data sources
+
+<CardGroup cols={2}>
+  <Card title="Firebase Auth" icon="shield-halved">
+    `FirebaseAuthDataSource` wraps Firebase Authentication, supporting email/password sign-in, Google Sign-In via Credential Manager, registration, and sign-out. After a successful login the `AuthRepositoryImpl` saves the user to Room so the app works offline.
+  </Card>
+  <Card title="Firestore" icon="database">
+    `FirestoreDataSource` provides optional cloud sync for user data. Room is the primary source of truth on device; Firestore syncs data across devices when a network connection is available.
+  </Card>
+  <Card title="Gemini AI chatbot" icon="robot">
+    `ChatRemoteDataSource` calls the Google Generative AI SDK (`generativeai:0.9.0`). `SendChatMessageUseCase` enriches the prompt with the user's `Profile` and `FoodPreference` before sending, giving the model the context it needs for personalised advice.
+  </Card>
+  <Card title="Godot mini-games" icon="gamepad">
+    Godot 4.2 is embedded as an Android library (`org.godotengine:godot:4.2.0.stable`). `GodotLauncher` initialises the engine and `GodotResultContract` receives the game result — XP earned and an optional achievement ID — when the game session ends.
+  </Card>
+</CardGroup>
+
+## Dependency injection with Hilt
+
+The Hilt dependency graph starts with `VitaGameApp`, which is annotated with `@HiltAndroidApp`.
+
+```kotlin
+// VitaGameApp.kt
+@HiltAndroidApp
+class VitaGameApp : Application()
+```
+
+Five Hilt modules wire the graph together:
+
+| Module | Responsibility |
+|---|---|
+| `AppModule` | Provides application `Context`, `FirebaseAuth`, and `CredentialManager` |
+| `DatabaseModule` | Provides the singleton `AppDatabase` and all DAOs |
+| `NetworkModule` | Provides the `Retrofit` instance and both `GenerativeModel` instances for Gemini |
+| `RepositoryModule` | Provides each `*RepositoryImpl` bound to its repository interface |
+| `WorkMarkerModule` | Provides the `WorkManager` singleton for background workers |
+
+<Warning>
+  Never inject a `*RepositoryImpl` directly into a ViewModel. Always inject the repository interface (`AuthRepository`, `ProgresoRepository`, etc.) so that the ViewModel remains testable with a fake or mock implementation.
+</Warning>
+
+## Data flow end to end
+
+The following trace shows what happens when a user completes a challenge — one of the most common actions in the app:
+
+```
+RetosScreen (Composable)
+  └─► RetosViewModel.completeChallenge(challengeId)
+        └─► ActualizarProgresoRetoUseCase(challengeId)
+              ├─► ChallengeRepository.updateChallengeProgress(challengeId)
+              │     └─► ChallengeRepositoryImpl
+              │           └─► ChallengeDao.markComplete(challengeId)   [Room write]
+              │
+              └─► AgregarXpUseCase(userId, xp)
+                    └─► ProgresoRepository.addXp(userId, xp)
+                          └─► ProgresoRepositoryImpl
+                                ├─► ProgressDao.addXp(userId, xp)     [Room write]
+                                └─► ActualizarNivelUseCase(userId)
+                                      └─► ProgressDao.updateLevel()    [Room write]
+
+HomeScreen (Composable)
+  └─► collectAsState(HomeViewModel.progress)
+        └─► ProgressDao.getProgress(userId)           [Room Flow, auto-recompose]
+```
+
+The `Flow` returned by `ProgressDao.getProgress()` means the Home screen recomposes automatically when the Room write completes — no manual refresh calls are needed.
+
+## Explore the layers in depth
+
+<CardGroup cols={2}>
+  <Card title="Clean Architecture" icon="layer-group" href="/dev/clean-architecture">
+    A detailed guide to the principles behind Vita's layered design and how each boundary is enforced.
+  </Card>
+  <Card title="Data layer" icon="database" href="/dev/data-layer">
+    Room entities, DAOs, Mappers, and the Firebase and Retrofit data sources in detail.
+  </Card>
+  <Card title="Domain layer" icon="circle-nodes" href="/dev/domain-layer">
+    All repository contracts, domain models, and use case implementations explained.
+  </Card>
+  <Card title="UI layer" icon="mobile-screen" href="/dev/ui-layer">
+    Screen Composables, ViewModels, navigation, theme, and reusable components.
+  </Card>
+</CardGroup>

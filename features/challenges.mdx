@@ -1,0 +1,99 @@
+---
+title: "Daily and weekly challenges"
+description: "How Vita's challenge system works: types, XP rewards, status transitions, and the full workflow from accepting a challenge to earning your reward."
+keywords: ["challenges", "retos", "daily", "weekly", "XP", "Challenger", "ObtenerRetosActivosUseCase"]
+---
+
+Challenges are the primary driver of XP in Vita. Each challenge defines a measurable goal — a target value you need to reach within a deadline. Daily challenges reset every 24 hours; weekly challenges give you seven days to complete them. Finishing a challenge awards the XP attached to it and advances your streak.
+
+## The Challenger model
+
+Every challenge is represented by a `Challenger` domain object that records the goal, your current progress toward it, and its lifecycle status.
+
+```kotlin
+// Challenger.kt
+data class Challenger(
+    val id: Long = 0,
+    val userId: String,
+    val name: String,          // Display name shown on the challenge card
+    val description: String,   // Description of what the user must do
+    val type: String,          // "diario" or "semanal"
+    val targetValue: Int,      // Goal value to reach (e.g. 3 glasses of water)
+    val currentValue: Int = 0, // How far the user has progressed
+    val status: String,        // ACTIVE | PROGRESSO | COMPLETED | EXPIRED
+    val deadline: Long         // Unix timestamp (millis) of the challenge deadline
+)
+```
+
+The `status` field drives what the UI shows and what actions are available:
+
+| Status | Meaning |
+|--------|---------|
+| `ACTIVE` | Challenge is available; the user has not started |
+| `PROGRESSO` | User has made partial progress (`currentValue > 0`) |
+| `COMPLETED` | Target reached; XP has been awarded |
+| `EXPIRED` | Deadline passed before completion |
+
+## Challenge workflow
+
+<Steps>
+  <Step title="Load active challenges">
+    On the **Retos** screen, `RetosViewModel` calls `ObtenerRetosActivosUseCase` to fetch all challenges that are not yet completed or expired.
+
+    ```kotlin
+    // ObtenerRetosActivosUseCase.kt
+    class ObtenerRetosActivosUseCase @Inject constructor(
+        private val challengeRepository: ChallengeRepository
+    ) {
+        suspend operator fun invoke(uid: String): List<Challenger> {
+            return challengeRepository.getActiveChallenges(uid)
+        }
+    }
+    ```
+
+    The repository filters by `status != COMPLETED` and `deadline > now`, so only actionable challenges appear.
+  </Step>
+
+  <Step title="Pick a challenge">
+    The screen renders a card for each `Challenger`. Each card displays the name, description, type badge (daily / weekly), XP reward, current progress out of the target value, and the time remaining until the deadline.
+
+    The home screen also surfaces the highest-priority active challenge in the `CardRetosD` component so you can act on it without navigating away.
+  </Step>
+
+  <Step title="Update progress">
+    Tapping **Actualizar** on a challenge card calls `ActualizarProgresoRetoUseCase`, which increments `currentValue` by a fixed step. The status transitions to `PROGRESSO` as soon as `currentValue > 0`.
+
+    ```kotlin
+    // Triggered from HomeScreen.kt
+    onUpdateClick = { viewModel.actualizarProgresoReto(reto) }
+    ```
+  </Step>
+
+  <Step title="Complete the challenge">
+    When `currentValue >= targetValue`, the use case marks the challenge `COMPLETED`, credits the XP to the user's progress via `AgregarXpUseCase`, and increments the daily or weekly challenge counter on the `Progress` record. A long-press on the challenge card triggers instant completion for testing purposes.
+
+    ```kotlin
+    // Triggered from HomeScreen.kt
+    onLongClick = { viewModel.completarRetoInstantaneo(reto) }
+    ```
+
+    <Note>
+      Completing a challenge also triggers the streak logic in `AgregarXpUseCase`. If this is the first XP you have earned today, a new daily progress row is created with an updated streak count.
+    </Note>
+  </Step>
+</Steps>
+
+## Challenge types at a glance
+
+<CardGroup cols={2}>
+  <Card title="Daily challenges" icon="sun">
+    Type value: `"diario"`. Deadline is set 24 hours from creation. They reset each day, giving you fresh XP opportunities every morning. Completed daily challenges increment `Progress.totalRetosDiarios`.
+  </Card>
+  <Card title="Weekly challenges" icon="calendar">
+    Type value: `"semanal"`. Deadline is set seven days from creation. Weekly challenges have higher `targetValue` and typically award more XP. Completed weekly challenges increment `Progress.totalRetosSemanales`.
+  </Card>
+</CardGroup>
+
+<Info>
+  The home dashboard shows only the single highest-priority active challenge. Visit the full **Retos** screen to see all pending challenges. See [Home dashboard](/ux/home-dashboard) for details on the card layout.
+</Info>

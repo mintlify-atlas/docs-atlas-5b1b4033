@@ -1,0 +1,78 @@
+---
+title: "Managing your Vita profile"
+description: "Update your biometric data, food preferences, notification reminders, and view your achievement gallery from the Vita profile screen."
+keywords: ["profile", "biometric data", "BMI", "allergies", "notifications", "achievements", "sign out", "hydration", "walking reminder"]
+---
+
+Your Vita profile is where the app learns about you. The information stored here — your physical measurements, food preferences, and notification schedule — shapes your personalized challenge suggestions, BMI calculation, and AI chatbot responses. Open the profile screen by tapping **Perfil** in the bottom navigation bar.
+
+## User identity (CardUser)
+
+At the top of the screen, the `CardUser` component displays your name and the biometric summary associated with your account. This is pulled from your `User` and `Profile` records and reflects the most recently saved values.
+
+The card shows:
+
+- Your first name and last name
+- Your current level in the Vita gamification system
+- A linear progress bar indicating progress toward the next level
+
+## Achievement gallery (SeccionLogros)
+
+Directly below the identity card, the `SeccionLogros` component displays all the achievements you have unlocked. Each entry shows the achievement name and description. The gallery only appears when you have at least one unlocked achievement — if you are just getting started, complete your first challenge to see this section populate.
+
+## Biometric data (perfilBiometrico)
+
+The `perfilBiometrico` section is where you can view and edit your physical measurements. These values are used throughout the app to calculate your BMI and to personalize chatbot recommendations.
+
+<Steps>
+  <Step title="Open the biometric section">
+    Scroll down past the achievement gallery to find the biometric data panel. Your current values for weight, height, age, and gender are pre-filled.
+  </Step>
+  <Step title="Edit your measurements">
+    Tap the fields you want to update and enter the new values:
+
+    | Field | Unit | Used for |
+    |---|---|---|
+    | Weight (Peso) | kg | BMI calculation, chatbot context |
+    | Height (Altura) | cm | BMI calculation, chatbot context |
+    | Age (Edad) | years | Basal metabolic rate, chatbot context |
+    | Gender | — | Metabolic rate personalization |
+  </Step>
+  <Step title="Save your changes">
+    Tap **Guardar** to apply the updates. Vita recalculates your BMI immediately and the new values are reflected in the Progress screen's BMI indicator.
+  </Step>
+</Steps>
+
+## Food preferences (CardFoodPreferences)
+
+The `CardFoodPreferences` section lets you record your dietary restrictions and food preferences. You can add or remove individual entries at any time. The AI chatbot reads this list when generating nutrition advice, so keeping it current leads to more relevant suggestions.
+
+- **Allergies and restrictions** — foods Vita avoids recommending.
+- **Likes and preferences** — foods you enjoy, used to personalize meal suggestions.
+
+## Notification reminders (SeccionRecordatoriosHabitos)
+
+Vita can send scheduled reminders to help you stay consistent with two core habits. Both reminders are controlled by toggles in this section.
+
+<CardGroup cols={2}>
+  <Card title="Hydration reminder" icon="droplets">
+    When active, Vita sends periodic notifications throughout the day reminding you to drink water. Toggle the switch to enable or disable it, and set the time that works best for you.
+  </Card>
+  <Card title="Walking reminder" icon="person-walking">
+    When active, Vita sends a notification at your chosen time reminding you to take a walk. Toggle the switch and select your preferred reminder time.
+  </Card>
+</CardGroup>
+
+<Warning>
+  On Android 13 and later, enabling either reminder for the first time will trigger an OS permission prompt asking you to allow Vita to send notifications. Tap **Allow** to activate the reminder. If you deny the permission, the toggle will not function until you grant it from your device settings.
+</Warning>
+
+For full details on how reminders are scheduled and how to manage them at the system level, see [Notifications](/features/notifications).
+
+## Sign out
+
+The **Cerrar Sesión** button is at the bottom of the profile screen. Tapping it ends your current session and returns you to the login screen. Your data — progress, achievements, and profile information — is saved and will be waiting when you log back in.
+
+<Warning>
+  Signing out immediately clears your active session. Make sure any in-progress challenge updates have been saved before tapping this button.
+</Warning>

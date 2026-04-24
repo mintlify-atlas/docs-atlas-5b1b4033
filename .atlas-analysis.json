@@ -1,0 +1,107 @@
+{
+  "projectType": "saas",
+  "projectName": "Vita",
+  "projectDescription": "Vita is a gamified healthy habits Android app that uses XP, levels, streaks, challenges, and mini-games to motivate users toward better nutrition and fitness.",
+  "theme": "almond",
+  "primaryColor": "#4C662B",
+  "lightColor": "#CDEDA3",
+  "darkColor": "#B1D18A",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Overview",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": ["introduction", "quickstart", "architecture"]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/gamification",
+              "features/challenges",
+              "features/nutrition",
+              "features/mini-games",
+              "features/ai-chatbot",
+              "features/notifications"
+            ]
+          },
+          {
+            "group": "User Experience",
+            "pages": [
+              "ux/authentication",
+              "ux/home-dashboard",
+              "ux/progress-tracking",
+              "ux/profile"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Developer Guide",
+        "groups": [
+          {
+            "group": "Project Setup",
+            "pages": [
+              "dev/setup",
+              "dev/dependencies",
+              "dev/firebase-config"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "dev/clean-architecture",
+              "dev/data-layer",
+              "dev/domain-layer",
+              "dev/ui-layer"
+            ]
+          },
+          {
+            "group": "Integrations",
+            "pages": [
+              "dev/godot-integration",
+              "dev/gemini-ai",
+              "dev/workmanager"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "XP and leveling system to reward healthy habits",
+    "Daily and weekly challenges with progress tracking",
+    "Streak tracking to encourage daily engagement",
+    "BMI and nutrition tracking with meal logging",
+    "Embedded Godot mini-games for interactive XP earning",
+    "AI nutritional chatbot powered by Google Gemini",
+    "Firebase authentication with Google Sign-In support",
+    "Background notifications for hydration, walking, and streak alerts",
+    "Clean Architecture with MVVM and Hilt dependency injection",
+    "Local-first data with Room and optional Firestore cloud sync"
+  ],
+  "publicApiSurface": [
+    "AuthRepository.register(user, password)",
+    "AuthRepository.login(email, password)",
+    "AuthRepository.signInWithGoogle(context)",
+    "AuthRepository.signOut()",
+    "ProgresoRepository.getProgress(userId)",
+    "ProgresoRepository.addXp(userId, xp)",
+    "ProgresoRepository.trackStreak(userId)",
+    "ChallengeRepository.getActiveChallenges(userId)",
+    "ChallengeRepository.insertChallenge(challenge)",
+    "MealRepository.insertMeal(meal)",
+    "MealRepository.getMealsByDate(userId, date)",
+    "ChatRepository.sendMessage(userId, message)",
+    "GamesRepository.saveGameResult(result)",
+    "AgregarXpUseCase.invoke(userId, xp)",
+    "ActualizarNivelUseCase.invoke(userId)",
+    "TrackStreakUseCase.invoke(userId)",
+    "SendChatMessageUseCase.invoke(userId, message)",
+    "ProcessGameResultUseCase.invoke(result)",
+    "ObtenerRetosActivosUseCase.invoke(userId)",
+    "GodotLauncher (Activity integration for mini-games)",
+    "GodotResultContract (Activity Result API for game outcomes)"
+  ]
+}

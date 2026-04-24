@@ -1,0 +1,73 @@
+---
+title: "Meal logging and nutrition tracking"
+description: "Log breakfast, lunch, and dinner in Vita, track daily calorie intake, earn a healthy score for each meal, and monitor your BMI from the Progress screen."
+keywords: ["meal logging", "nutrition", "calories", "BMI", "healthyScore", "Meal", "tipoComida"]
+---
+
+Vita treats nutrition as a core habit loop. Each time you log a meal you record what you ate, how many calories it contained, and receive a healthy score between 0 and 100 that reflects its nutritional quality. Your calorie totals and BMI trend appear on the Progress screen so you can see how your diet affects your overall health over time.
+
+## The Meal model
+
+```kotlin
+// Meal.kt
+data class Meal(
+    val id: Long,
+    val userId: String,
+    val name: String,       // Name of the food item logged
+    val calories: Int,      // Estimated calorie count
+    val healthyScore: Int,  // Nutritional quality score: 0–100
+    val date: Long          // Timestamp (millis) of when the meal was logged
+)
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | `String` | Free-text name of the food, e.g. `"Avena con frutas"` |
+| `calories` | `Int` | Calorie estimate for the portion logged |
+| `healthyScore` | `Int` | Score from 0 (low quality) to 100 (optimal nutrition) |
+| `date` | `Long` | Unix timestamp in milliseconds; used to group meals by day |
+
+<Note>
+  The current schema does not include a `tipoComida` (meal type) field directly on the `Meal` domain model. Breakfast, lunch, and dinner categorization is handled at the presentation layer by the time of day the meal is logged. The Room entity `MealEntity` stores these groupings for display purposes.
+</Note>
+
+## Logging a meal
+
+When you tap **Registrar comida**, the UI calls `RegistrarComidaUseCase`, which validates the name and calorie fields, then calls `MealRepository.insertMeal()` to persist the record in Room. After insertion, the use case adds XP to the user's daily progress via `AgregarXpUseCase`.
+
+<Steps>
+  <Step title="Fill in the meal form">
+    Enter the food name and calorie count. The app assigns a `healthyScore` based on the calorie value and any food preferences stored in your profile (allergies, healthy preference flag).
+  </Step>
+  <Step title="Submit the record">
+    The meal is written to the local Room database with the current timestamp. `MealRepository.getMealsByDate()` returns meals grouped by day as a `Flow<List<Meal>>`.
+  </Step>
+  <Step title="XP credited">
+    Logging a meal triggers `AgregarXpUseCase` and contributes to your daily streak. The XP amount depends on the challenge configuration active at the time.
+  </Step>
+</Steps>
+
+## BMI calculation
+
+Your Body Mass Index is calculated and stored in `Progress.bmi` using the standard formula:
+
+```
+BMI = weight (kg) / height (m)²
+```
+
+`ActualizarBmiUseCase` reads `peso` (weight in kg) and `altura` (height in metres) from the `Profile` entity, computes the result, and writes the value back to `Profile.imc`. The BMI indicator on the Progress screen uses `BmiIndicator`, a custom Compose component that displays the numeric value alongside a colour-coded category band.
+
+| BMI range | Category |
+|-----------|----------|
+| < 18.5 | Underweight |
+| 18.5 – 24.9 | Normal |
+| 25.0 – 29.9 | Overweight |
+| ≥ 30.0 | Obese |
+
+<Tip>
+  Keep your weight up to date in the **Profile** screen so your BMI stays accurate. The calculation reruns automatically whenever you save a new weight value.
+</Tip>
+
+## Weekly nutrition chart
+
+The `WeeklyXpCaloriesChart` composable on the Progress screen plots two series over the last seven days: total XP earned and total calories consumed. Use it to spot correlations between your eating habits and your gamification progress.

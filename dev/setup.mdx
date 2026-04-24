@@ -1,0 +1,211 @@
+---
+title: 'Set up the Vita development environment'
+description: 'Install Android Studio and JDK 17, clone the Vita repository, configure Firebase, and run the app on an emulator or physical Android device.'
+keywords: ['android studio', 'hilt', 'setup', 'vita', 'kotlin', 'emulator', 'VitaGameApp']
+icon: 'wrench'
+---
+
+This page walks you through everything you need to get a local build of Vita running — from installing prerequisites to launching the app on a device. Vita targets **Android SDK 35** and requires **JDK 17**, so make sure your toolchain matches before you start.
+
+<Warning>
+  You must place a valid `google-services.json` file in `app/` **before** the project will compile. Building without it causes a Gradle sync failure. See [Configure Firebase for Vita](/dev/firebase-config) for instructions.
+</Warning>
+
+## Prerequisites
+
+Before cloning the repository, confirm you have the following tools installed:
+
+| Tool | Required version |
+|------|-----------------|
+| Android Studio | Ladybug (2024.2) or newer |
+| JDK | 17 (bundled with Android Studio) |
+| Android SDK | API 35 (compile SDK) |
+| Kotlin | 2.0.21 (managed by Gradle) |
+| Android Gradle Plugin | 8.7.0 |
+
+The project uses KSP `2.0.21-1.0.27` for annotation processing. You do not need to install KSP separately — Gradle downloads it automatically.
+
+## Setup steps
+
+<Steps>
+  <Step title="Clone the repository">
+    Clone the Vita repository from GitHub and open it in Android Studio:
+
+    ```bash
+    git clone https://github.com/Bryacg/Vita.git
+    cd Vita
+    ```
+
+    In Android Studio, choose **File → Open** and select the `Vita/` directory. Wait for the initial Gradle sync to finish — it downloads all dependencies declared in `gradle/libs.versions.toml`.
+  </Step>
+
+  <Step title="Add google-services.json">
+    Vita requires Firebase. Copy your `google-services.json` file (downloaded from the Firebase console) into the `app/` directory:
+
+    ```bash
+    cp ~/Downloads/google-services.json app/google-services.json
+    ```
+
+    The `app/build.gradle.kts` applies the `google-services` plugin, which reads this file at build time to wire up Firebase SDKs. Without it, the build fails immediately. See [Configure Firebase for Vita](/dev/firebase-config) for step-by-step Firebase project setup.
+  </Step>
+
+  <Step title="Verify the JDK toolchain">
+    Open **File → Project Structure → SDK Location** and confirm the JDK version is 17. Vita's `app/build.gradle.kts` enforces this explicitly:
+
+    ```kotlin
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlin {
+        jvmToolchain(17)
+    }
+    ```
+
+    Using a different JDK version causes compilation errors at the `kotlinc` stage.
+  </Step>
+
+  <Step title="Understand the Application class">
+    Vita uses `VitaGameApp` as its custom `Application` class. The `@HiltAndroidApp` annotation on this class triggers Hilt's code generation, which builds the dependency injection graph for the entire app.
+
+    ```kotlin
+    package com.example.vita
+
+    import android.app.Application
+    import dagger.hilt.android.HiltAndroidApp
+
+    @HiltAndroidApp
+    class VitaGameApp: Application()
+    ```
+
+    Without this class (or without it being registered in the manifest), Hilt cannot initialize and the app crashes on launch with an `UninitializedPropertyAccessException`.
+
+    The class is registered in `AndroidManifest.xml` via the `android:name` attribute on the `<application>` element:
+
+    ```xml
+    <application
+        android:name=".VitaGameApp"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Vita">
+
+        <meta-data
+            android:name="org.godotengine.plugin.v1.GodotAndroid"
+            android:value="com.example.vita.data.remote.godot.GodotVitaPlugin"/>
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@style/Theme.Vita">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+    ```
+
+    Notice the Godot plugin `<meta-data>` entry — this registers the native Godot plugin so the engine can communicate with the Android host at runtime.
+  </Step>
+
+  <Step title="Run a Gradle sync">
+    After placing `google-services.json`, trigger a full Gradle sync: **File → Sync Project with Gradle Files** (or click the elephant icon in the toolbar). All dependency downloads happen here. The first sync takes several minutes if your local Gradle cache is empty.
+
+    <Tip>
+      If sync fails with a resolution error on `org.godotengine:godot:4.2.0.stable`, check that `mavenCentral()` is listed in `settings.gradle.kts`. The Godot AAR is published to Maven Central.
+    </Tip>
+  </Step>
+
+  <Step title="Run the app on an emulator or device">
+    Vita's minimum supported SDK is **API 24 (Android 7.0)**. When creating an AVD, choose a system image at API 24 or higher.
+
+    <Tabs>
+      <Tab title="Emulator">
+        1. Open **Device Manager** in Android Studio.
+        2. Create a new virtual device — a **Pixel 6** profile with a **API 35** system image works well.
+        3. Select the AVD in the run target dropdown and click **Run** (Shift+F10).
+
+        ```bash
+        # Alternatively, use the CLI
+        ./gradlew installDebug
+        adb shell am start -n com.example.vita/.MainActivity
+        ```
+      </Tab>
+      <Tab title="Physical device">
+        1. Enable **Developer Options** and **USB Debugging** on your device.
+        2. Connect via USB and accept the RSA key prompt.
+        3. Select the device in the run target dropdown and click **Run**.
+
+        ```bash
+        # Or deploy from the terminal
+        ./gradlew installDebug
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+</Steps>
+
+## SDK versions at a glance
+
+The `app/build.gradle.kts` sets the following SDK targets. These values affect which Android APIs are available and how the app behaves on older devices:
+
+```kotlin
+android {
+    namespace = "com.example.vita"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.example.vita"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+    }
+}
+```
+
+| Property | Value | Notes |
+|----------|-------|-------|
+| `compileSdk` | 35 | Compile against Android 15 APIs |
+| `targetSdk` | 35 | App opts into Android 15 behavior changes |
+| `minSdk` | 24 | Supports Android 7.0 (Nougat) and above |
+| `applicationId` | `com.example.vita` | Unique Play Store identifier |
+
+## Release build configuration
+
+The release variant enables R8 code shrinking and ProGuard rules for a smaller APK:
+
+```kotlin
+buildTypes {
+    release {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(
+            getDefaultProguardFile("proguard-android-optimize.txt"),
+            "proguard-rules.pro"
+        )
+    }
+}
+```
+
+<Note>
+  Room's generated code, Hilt components, and Godot classes may need explicit ProGuard keep rules if you see runtime crashes in release builds. Add rules to `app/proguard-rules.pro` as needed.
+</Note>
+
+## What's next
+
+<CardGroup cols={2}>
+  <Card title="Dependencies" icon="box" href="/dev/dependencies">
+    Full breakdown of every library Vita uses and the version strings in `libs.versions.toml`.
+  </Card>
+  <Card title="Firebase config" icon="flame" href="/dev/firebase-config">
+    Set up Firebase Auth, Firestore, and download the required `google-services.json`.
+  </Card>
+</CardGroup>

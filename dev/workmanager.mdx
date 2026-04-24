@@ -1,0 +1,303 @@
+---
+title: 'Background notifications with WorkManager'
+description: 'Vita schedules hydration, walking, and streak-alert reminders using WorkManager CoroutineWorkers on the misiones_importantes notification channel.'
+icon: 'bell'
+---
+
+Vita uses Jetpack WorkManager to deliver three types of background health reminders: hydration prompts, walking encouragement, and streak-loss warnings. WorkManager is the recommended solution for deferrable background work on Android because the OS guarantees execution even after app restarts, and it respects battery optimisation constraints set by the device. Each worker is a `CoroutineWorker` that posts a high-priority notification and then re-schedules itself for the next cycle before returning `Result.success()`.
+
+<Note>
+WorkManager does not guarantee exact execution times — it respects Doze mode and battery saver. For the reminder use case in Vita this is acceptable: a notification delivered within a few minutes of the target time is sufficient. Do not use WorkManager for time-critical alarms; use `AlarmManager` with `setExactAndAllowWhileIdle()` instead.
+</Note>
+
+## How WorkManager is provided
+
+`WorkMarkerModule` is a Hilt `@Module` installed in `SingletonComponent`. It exposes a single `WorkManager` singleton to the rest of the application.
+
+```kotlin WorkMarkerModule.kt
+@Module
+@InstallIn(SingletonComponent::class)
+object WorkMarkerModule {
+    @Provides
+    @Singleton
+    fun provideWorkManager(context: Context): WorkManager =
+        WorkManager.getInstance(context)
+}
+```
+
+Inject `WorkManager` wherever you need to enqueue or cancel workers — for example, from `ProfileViewModel` when the user toggles a notification switch.
+
+## Notification channel
+
+All three workers share a single notification channel defined at runtime the first time a notification is posted.
+
+```kotlin shared channel setup
+val channelId = "misiones_importantes"
+
+if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    val channel = NotificationChannel(
+        channelId,
+        "Misiones Críticas VitaGame",
+        NotificationManager.IMPORTANCE_HIGH
+    ).apply {
+        description = "Alarmas de misiones diarias"
+        enableLights(true)
+        enableVibration(true)
+        vibrationPattern = longArrayOf(100, 200, 300, 400, 500, 400, 300, 200, 400)
+    }
+    notificationManager.createNotificationChannel(channel)
+}
+```
+
+`IMPORTANCE_HIGH` causes the notification to appear as a heads-up banner and play a sound. `CATEGORY_ALARM` and `PRIORITY_MAX` on the `NotificationCompat.Builder` ensure Android treats it as an alarm-class notification even on devices running stricter Do Not Disturb rules.
+
+## Workers
+
+<Tabs>
+  <Tab title="HydrationReminderWorker">
+    Reminds the user to drink water. The first execution is scheduled from the Profile screen when the user enables the toggle; after that the worker reschedules itself automatically every 24 hours using a `OneTimeWorkRequest` with a `setInitialDelay`.
+
+    ```kotlin HydrationReminderWorker.kt
+    class HydrationReminderWorker(
+        context: Context,
+        workerParams: WorkerParameters
+    ) : CoroutineWorker(context, workerParams) {
+
+        override suspend fun doWork(): Result {
+            // 1. Mostrar la notificación
+            showNotification(
+                title = "¡Misión de Hidratación! 💧",
+                message = "Es hora de beber agua para recuperar estamina y mejorar tu salud."
+            )
+
+            // 2. Programar automáticamente para el día siguiente (24 horas después)
+            // Esto mantiene el ciclo activo hasta que el usuario lo apague en el perfil
+            val nextRequest = OneTimeWorkRequestBuilder<HydrationReminderWorker>()
+                .setInitialDelay(24, TimeUnit.HOURS)
+                .addTag("agua")
+                .build()
+
+            WorkManager.getInstance(applicationContext).enqueue(nextRequest)
+
+            return Result.success()
+        }
+
+        private fun showNotification(title: String, message: String) {
+            val channelId = "misiones_importantes"
+            val notificationManager =
+                applicationContext.getSystemService(Context.NOTIFICATION_SERVICE)
+                    as NotificationManager
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    channelId,
+                    "Misiones Críticas VitaGame",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Alarmas de misiones diarias"
+                    enableLights(true)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(100, 200, 300, 400, 500, 400, 300, 200, 400)
+                }
+                notificationManager.createNotificationChannel(channel)
+            }
+
+            val notification = NotificationCompat.Builder(applicationContext, channelId)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setAutoCancel(true)
+                .build()
+
+            notificationManager.notify(System.currentTimeMillis().toInt(), notification)
+        }
+    }
+    ```
+
+    | Property | Value |
+    |----------|-------|
+    | Worker tag | `"agua"` |
+    | Schedule | Every 24 hours (self-rescheduling `OneTimeWorkRequest`) |
+    | Notification title | `"¡Misión de Hidratación! 💧"` |
+    | Channel | `misiones_importantes` |
+  </Tab>
+
+  <Tab title="WalkReminderWorker">
+    Encourages the user to go for a walk. The implementation mirrors `HydrationReminderWorker` with a different notification message and tag. It re-enqueues itself every 24 hours so the reminder appears daily until the user disables it.
+
+    ```kotlin WalkReminderWorker.kt
+    class WalkReminderWorker(
+        context: Context,
+        workerParams: WorkerParameters
+    ) : CoroutineWorker(context, workerParams) {
+
+        override suspend fun doWork(): Result {
+            // 1. Mostrar la notificación de caminata
+            showNotification(
+                title = "¡Misión de Exploración! 👟",
+                message = "Es un gran momento para salir a caminar y despejar la mente. " +
+                          "¡Suma pasos para tu nivel!"
+            )
+
+            // 2. Reprogramar para mañana a la misma hora
+            val nextRequest = OneTimeWorkRequestBuilder<WalkReminderWorker>()
+                .setInitialDelay(24, TimeUnit.HOURS)
+                .addTag("caminar")
+                .build()
+
+            WorkManager.getInstance(applicationContext).enqueue(nextRequest)
+
+            return Result.success()
+        }
+
+        private fun showNotification(title: String, message: String) {
+            val channelId = "misiones_importantes"
+            val notificationManager =
+                applicationContext.getSystemService(Context.NOTIFICATION_SERVICE)
+                    as NotificationManager
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    channelId,
+                    "Misiones Críticas VitaGame",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Alarmas de misiones diarias"
+                    enableLights(true)
+                    enableVibration(true)
+                    vibrationPattern = longArrayOf(100, 200, 300, 400, 500, 400, 300, 200, 400)
+                }
+                notificationManager.createNotificationChannel(channel)
+            }
+
+            val notification = NotificationCompat.Builder(applicationContext, channelId)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(title)
+                .setContentText(message)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setAutoCancel(true)
+                .build()
+
+            notificationManager.notify(System.currentTimeMillis().toInt(), notification)
+        }
+    }
+    ```
+
+    | Property | Value |
+    |----------|-------|
+    | Worker tag | `"caminar"` |
+    | Schedule | Every 24 hours (self-rescheduling `OneTimeWorkRequest`) |
+    | Notification title | `"¡Misión de Exploración! 👟"` |
+    | Channel | `misiones_importantes` |
+  </Tab>
+
+  <Tab title="StreakAlertWorker">
+    Warns the user near end-of-day if their activity streak is at risk. The implementation is designed to fire 5 minutes before midnight each day using `enqueueUniqueWork` with `ExistingWorkPolicy.REPLACE` so there is never more than one pending streak alert at a time.
+
+    ```kotlin StreakAlertWorker.kt (planned implementation)
+    class StreakAlertWorker(
+        appContext: Context,
+        workerParams: WorkerParameters
+    ) : CoroutineWorker(appContext, workerParams) {
+
+        override suspend fun doWork(): Result {
+            // 1. Verificar si el streak está en riesgo (ej: última actividad fue hace >23h)
+            // val progressRepository = // inyecta con Hilt o manual
+            // val progress = progressRepository.getCurrentProgress()
+
+            // if (progress.isStreakAtRisk()) {
+            //     showStreakWarningNotification(applicationContext)
+            // }
+
+            // 2. Reprogramar para el próximo día (patrón importante)
+            scheduleNextAlert(applicationContext)
+
+            return Result.success()
+        }
+
+        private fun scheduleNextAlert(context: Context) {
+            val now = LocalDateTime.now()
+            val nextMidnight = now.toLocalDate().plusDays(1).atStartOfDay()
+            val delayMillis = Duration.between(now, nextMidnight).toMillis() - (5 * 60 * 1000)
+            // fires 5 minutes before midnight
+
+            val request = OneTimeWorkRequestBuilder<StreakAlertWorker>()
+                .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+                .addTag("streak_alert")
+                .build()
+
+            WorkManager.getInstance(context)
+                .enqueueUniqueWork(
+                    "streak_alert_daily",
+                    ExistingWorkPolicy.REPLACE,
+                    request
+                )
+        }
+
+        companion object {
+            fun scheduleInitial(context: Context) {
+                // Llamar una vez al iniciar sesión o al resetear streak
+                scheduleNextAlert(context)
+            }
+        }
+    }
+    ```
+
+    | Property | Value |
+    |----------|-------|
+    | Worker tag | `"streak_alert"` |
+    | Unique work name | `"streak_alert_daily"` |
+    | Schedule | Daily, 5 minutes before midnight (self-rescheduling) |
+    | Policy | `ExistingWorkPolicy.REPLACE` — cancels any pending duplicate |
+    | Trigger condition | Last activity more than 23 hours ago (`isStreakAtRisk()`) |
+
+    <Note>
+    `StreakAlertWorker` is currently commented out while the `ProgressRepository` injection strategy is finalised. The code above shows the intended implementation. Call `StreakAlertWorker.scheduleInitial(context)` from `MainActivity` after a successful sign-in to start the daily cycle.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Toggling workers from the Profile screen
+
+The Profile screen exposes toggle switches for the hydration and walking reminders. When a user enables a toggle, `ProfileViewModel` enqueues the corresponding worker via the injected `WorkManager` instance. When the user disables a toggle, it cancels all enqueued work with that worker's tag.
+
+```kotlin ProfileViewModel.kt (scheduling pattern)
+// Enable hydration reminders
+val request = OneTimeWorkRequestBuilder<HydrationReminderWorker>()
+    .setInitialDelay(2, TimeUnit.HOURS) // first reminder in 2 hours
+    .addTag("agua")
+    .build()
+workManager.enqueue(request)
+
+// Disable hydration reminders
+workManager.cancelAllWorkByTag("agua")
+```
+
+```kotlin ProfileViewModel.kt (walking reminders)
+// Enable walking reminders
+val request = OneTimeWorkRequestBuilder<WalkReminderWorker>()
+    .setInitialDelay(1, TimeUnit.HOURS)
+    .addTag("caminar")
+    .build()
+workManager.enqueue(request)
+
+// Disable walking reminders
+workManager.cancelAllWorkByTag("caminar")
+```
+
+<Tip>
+Persist the toggle state in Room or `SharedPreferences` so the correct on/off state is restored if the app process is killed and restarted. WorkManager persists its own work queue across reboots, but your UI toggle state is not automatically recovered.
+</Tip>
+
+## Worker summary
+
+| Worker | Tag | Frequency | Notification |
+|--------|-----|-----------|--------------|
+| `HydrationReminderWorker` | `agua` | Every 24 h | "¡Misión de Hidratación! 💧" |
+| `WalkReminderWorker` | `caminar` | Every 24 h | "¡Misión de Exploración! 👟" |
+| `StreakAlertWorker` | `streak_alert` | Daily, ~23:55 | Streak-at-risk warning |

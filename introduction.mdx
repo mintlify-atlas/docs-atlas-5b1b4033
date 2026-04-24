@@ -1,0 +1,82 @@
+---
+title: "What is Vita? Your gamified healthy habits companion"
+description: "Vita is an Android app that turns healthy habits into a game — earn XP, complete challenges, track nutrition, and play mini-games to level up."
+---
+
+Vita is a gamified healthy habits Android app that makes building a healthier lifestyle feel like playing a game. Every action you take — logging a meal, completing a daily challenge, or playing a Godot-powered mini-game — earns you experience points (XP) that raise your level and unlock achievements. Instead of treating health tracking as a chore, Vita wraps it in a reward loop that keeps you motivated day after day.
+
+<Info>
+  Vita targets Android API level 24 (Android 7.0 Nougat) and above, making it compatible with the vast majority of Android devices in use today.
+</Info>
+
+## The gamification concept
+
+At the core of Vita is a straightforward progression loop: you take healthy actions, you earn XP, and you level up. Your level is determined by fixed XP thresholds — there are six named tiers from Aprendiz (0–500 XP) up to Maestro (7,501+ XP) — so earlier levels are quick to reach and later levels require sustained effort. Every day you complete at least one healthy activity extends your **streak** — a consecutive-day counter that unlocks special badges and motivates consistency. Miss a day and your streak resets, so staying active matters.
+
+This loop connects every feature in the app. Logging a meal, finishing a weekly challenge, achieving a high score in a mini-game, and even just opening the app each day all contribute to the same progression system. The Progress screen shows you a visual history of your XP, your BMI trend, and all the achievements you have unlocked.
+
+<Note>
+  Your streak is tracked automatically. Vita uses a background `StreakAlertWorker` to send you a notification near the end of each day if you are at risk of losing your streak.
+</Note>
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="XP and leveling system" icon="trophy" href="/features/gamification">
+    Every healthy action earns XP. Your level, streak, and total XP are displayed on the Home dashboard and the Progress screen with charts and achievement cards.
+  </Card>
+  <Card title="Daily and weekly challenges" icon="list-check" href="/features/challenges">
+    The Retos screen lists active daily and weekly challenges. Completing a challenge awards the displayed XP and increments your challenge completion counters.
+  </Card>
+  <Card title="Godot mini-games" icon="gamepad" href="/features/mini-games">
+    The Juegos screen launches embedded Godot 4.2 mini-games. When a game ends, the result — XP earned and any achievement unlocked — is saved to Room and applied to your progress.
+  </Card>
+  <Card title="Gemini AI chatbot" icon="robot" href="/features/ai-chatbot">
+    A floating action button on the Home screen opens the ChatBot. It calls Google Gemini AI with a prompt enriched by your profile data — weight, age, allergies, and food preferences — to give you personalized nutrition advice.
+  </Card>
+  <Card title="Nutrition and BMI tracking" icon="utensils" href="/features/nutrition">
+    Log every meal with its name, calorie count, and meal type (breakfast, lunch, or dinner). Room stores your history and the Progress screen renders a weekly calorie and XP chart using the Vico library.
+  </Card>
+  <Card title="Smart background notifications" icon="bell" href="/features/notifications">
+    WorkManager schedules hydration reminders, walk reminders, streak-loss alerts, and achievement unlock celebrations — all configurable from your Profile screen.
+  </Card>
+</CardGroup>
+
+## How Vita is built
+
+Vita follows Clean Architecture with MVVM and uses a modern Android stack chosen for long-term maintainability and testability.
+
+| Layer | Technology |
+|---|---|
+| UI | Jetpack Compose, Material 3 |
+| Navigation | Navigation Compose with a `Routes` sealed class |
+| State management | ViewModel + Kotlin `Flow` |
+| Dependency injection | Hilt (`@HiltAndroidApp`, `@AndroidEntryPoint`) |
+| Local database | Room with KSP code generation |
+| Remote auth | Firebase Authentication + Google Sign-In via Credential Manager |
+| Cloud storage | Firebase Firestore |
+| AI chatbot | Google Generative AI SDK (`generativeai:0.9.0`) |
+| Mini-games | Godot Engine 4.2 (embedded as a library) |
+| Background work | WorkManager |
+| Charts | Vico (`compose-m3:1.14.0`) |
+
+<Tip>
+  If you are a developer looking to run or contribute to Vita, head to the [architecture overview](/architecture) for a deeper breakdown of the codebase structure, or jump straight to the [developer guide](/dev/setup) to get the project building on your machine.
+</Tip>
+
+## Explore further
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Walk through the first-run experience: create an account, accept a challenge, and earn your first XP.
+  </Card>
+  <Card title="Architecture overview" icon="sitemap" href="/architecture">
+    Understand how Vita's Clean Architecture layers — UI, Domain, and Data — fit together.
+  </Card>
+  <Card title="Gamification system" icon="star" href="/features/gamification">
+    Learn how XP, levels, streaks, and achievements are calculated and stored.
+  </Card>
+  <Card title="Challenges" icon="flag" href="/features/challenges">
+    See how daily and weekly challenges are structured and how completing them updates your progress.
+  </Card>
+</CardGroup>

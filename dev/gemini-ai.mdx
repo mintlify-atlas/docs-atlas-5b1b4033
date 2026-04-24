@@ -1,0 +1,274 @@
+---
+title: 'AI chatbot integration with Google Gemini'
+description: 'Vita uses the Google Generative AI SDK with two Hilt-qualified GenerativeModel instances and a nutritional prompt pipeline to power the AI chatbot.'
+icon: 'bot'
+---
+
+Vita's chatbot screen lets users ask nutrition and wellness questions in natural language and receive personalised answers that account for their weight, height, age, food preferences, and allergies. Under the hood, the app uses the official Google Generative AI SDK for Android (`com.google.ai.client.generativeai`) and routes each user message through a prompt-enrichment pipeline before it reaches the Gemini model. Two separate `GenerativeModel` instances — distinguished by Hilt qualifier annotations — serve the chatbot and the challenges feature independently.
+
+## SDK dependency
+
+Add the Google Generative AI client to your module-level Gradle file:
+
+```gradle app/build.gradle.kts
+dependencies {
+    implementation("com.google.ai.client.generativeai:generativeai:0.9.0")
+}
+```
+
+## Hilt qualifiers
+
+`GeminiQualifiers.kt` declares two `@Qualifier` annotations so Hilt can inject the correct `GenerativeModel` instance at each injection site without ambiguity.
+
+```kotlin GeminiQualifiers.kt
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class ChatBotApi
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class RetosApi
+```
+
+| Qualifier | Purpose |
+|-----------|---------|
+| `@ChatBotApi` | Injects the `GenerativeModel` used by the nutrition chatbot (`gemini-2.5-flash-lite`). |
+| `@RetosApi` | Injects the `GenerativeModel` used by the challenges feature (`gemini-5.5-flash-lite`). |
+
+## NetworkModule — providing GenerativeModel instances
+
+`NetworkModule` is a Hilt `@Module` installed in `SingletonComponent`. It provides both `GenerativeModel` instances as singletons, each tagged with the appropriate qualifier.
+
+```kotlin NetworkModule.kt
+@Module
+@InstallIn(SingletonComponent::class)
+object NetworkModule {
+
+    @Provides
+    @Singleton
+    fun provideRetrofit(): Retrofit =
+        Retrofit.Builder()
+            .baseUrl("https://api.tuendpoint.com/")
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+
+    // --- CONFIGURACIÓN DE GEMINI ---
+    @Provides
+    @Singleton
+    @ChatBotApi
+    fun provideChatModel(): GenerativeModel {
+        return GenerativeModel(
+            modelName = "gemini-2.5-flash-lite",
+            apiKey = "YOUR_CHATBOT_API_KEY"
+        )
+    }
+
+    @Provides
+    @Singleton
+    @RetosApi
+    fun provideRetosModel(): GenerativeModel {
+        return GenerativeModel(
+            modelName = "gemini-5.5-flash-lite",
+            apiKey = "YOUR_RETOS_API_KEY"
+        )
+    }
+}
+```
+
+<Note>
+Never hardcode API keys in source files that are committed to version control. Move your keys to a `local.properties` file or an environment variable and read them at build time via `BuildConfig`. The examples above use placeholder strings.
+</Note>
+
+## ChatMessage domain model
+
+Every message in the conversation — whether from the user or the bot — is represented as a `ChatMessage`.
+
+```kotlin ChatMessage.kt
+/**
+ * Mensaje del chatbot (usuario o asistente).
+ */
+data class ChatMessage(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val sender: String,   // "user" o "bot"
+    val content: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `String` | UUID generated at construction time. |
+| `sender` | `String` | `"user"` for messages from the player, `"bot"` for Gemini responses. |
+| `content` | `String` | Raw text body of the message. For outgoing messages this contains the full enriched prompt; the user sees only their original question in the UI. |
+| `timestamp` | `Long` | Unix epoch milliseconds, defaulting to `System.currentTimeMillis()`. |
+
+## Prompt enrichment pipeline
+
+The most important part of the chatbot integration is `ObtenerPromptNutricionalUseCase`. It queries three repositories — `UserRepository`, `ProfileRepository`, and `FoodRepository` — to build a structured context block that is prepended to every user question before it is sent to Gemini.
+
+<CodeGroup>
+
+```kotlin ObtenerPromptNutricionalUseCase.kt
+class ObtenerPromptNutricionalUseCase @Inject constructor(
+    private val userRepository: UserRepository,
+    private val profileRepository: ProfileRepository,
+    private val foodRepository: FoodRepository,
+    private val authRepository: AuthRepository
+) {
+    suspend operator fun invoke(mensajeUsuario: String): String {
+        // 1. Obtenemos el ID del usuario
+        val uid = authRepository.getCurrentUserId() ?: return mensajeUsuario
+
+        // 2. Obtenemos los datos de los repositorios
+        val user = userRepository.getUserById(uid)
+        val profile = profileRepository.getProfileByUserId(uid)
+        val preferences = foodRepository.getUserFoodPreferences(uid)
+
+        // 3. Clasificamos las preferencias (Usando los strings de tu UI)
+        val likes = preferences.filter { it.second.preferenceType == "Gusta" }
+            .joinToString { it.first.name }.ifEmpty { "Ninguno" }
+
+        val dislikes = preferences.filter { it.second.preferenceType == "Disgusta" }
+            .joinToString { it.first.name }.ifEmpty { "Ninguno" }
+
+        val allergies = preferences.filter { it.second.preferenceType == "Alérgico" }
+            .joinToString { it.first.name }.ifEmpty { "Ninguna" }
+
+        // 4. Construimos el contexto
+        val contexto = """
+            CONTEXTO DEL USUARIO:
+            - Nombre: ${user?.name ?: "Usuario"} (Nivel: ${user?.currentLevel ?: 1})
+            - Biometría: ${profile?.weight ?: 0}kg, ${profile?.height ?: 0}cm,
+              ${profile?.age ?: 0} años, Género: ${profile?.gender ?: "No especificado"}.
+            - Le gusta: $likes.
+            - No le gusta: $dislikes.
+            - ALERGIAS/RESTRICCIONES: $allergies.
+            
+            INSTRUCCIONES PARA VITA BOT:
+            1. No sugieras alimentos que estén en la lista de ALERGIAS.
+            2. Prioriza sus gustos en las recomendaciones.
+            3. Responde de forma motivadora y técnica.
+        """.trimIndent()
+
+        return """
+            $contexto
+            
+            PREGUNTA ACTUAL DEL USUARIO:
+            $mensajeUsuario
+        """.trimIndent()
+    }
+}
+```
+
+```kotlin EnviarMensajeChatUseCase.kt
+class EnviarMensajeChatUseCase @Inject constructor(
+    private val repository: ChatRepository
+) {
+    suspend operator fun invoke(message: ChatMessage): ChatMessage {
+        return repository.sendMessage(message)
+    }
+}
+```
+
+</CodeGroup>
+
+The preference classification maps three Spanish strings from the food preference UI — `"Gusta"`, `"Disgusta"`, and `"Alérgico"` — into distinct sections of the prompt so the model has clear, actionable constraints.
+
+## ChatRepositoryImpl — calling Gemini
+
+`ChatRepositoryImpl` is the `@Singleton` that holds the injected `GenerativeModel` and makes the actual SDK call.
+
+```kotlin ChatRepositoryImpl.kt
+@Singleton
+class ChatRepositoryImpl @Inject constructor(
+    private val generativeModel: GenerativeModel
+) : ChatRepository {
+
+    override suspend fun sendMessage(message: ChatMessage): ChatMessage {
+        return try {
+            // Enviamos el contenido del mensaje a Gemini
+            val response = generativeModel.generateContent(message.content)
+
+            ChatMessage(
+                sender = "bot",
+                content = response.text ?: "No pude procesar esa información.",
+                timestamp = System.currentTimeMillis()
+            )
+        } catch (e: Exception) {
+            ChatMessage(
+                sender = "bot",
+                content = "Error de conexión: ${e.localizedMessage}",
+                timestamp = System.currentTimeMillis()
+            )
+        }
+    }
+
+    override suspend fun getConversationHistory(uid: String): List<ChatMessage> {
+        // Aquí podrías retornar mensajes desde tu base de datos Room si los guardas
+        return emptyList()
+    }
+}
+```
+
+## ChatBotViewModel — orchestrating the flow
+
+`ChatBotViewModel` wires the two use cases together and exposes a `ChatUiState` via `StateFlow`. The user sees only their original question; the enriched prompt is constructed silently before the SDK call.
+
+```kotlin ChatBotViewModel.kt
+@HiltViewModel
+class ChatBotViewModel @Inject constructor(
+    private val enviarMensajeChatUseCase: EnviarMensajeChatUseCase,
+    private val obtenerPromptNutricionalUseCase: ObtenerPromptNutricionalUseCase
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(ChatUiState())
+    val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+    fun enviarMensaje(texto: String) {
+        if (texto.isBlank()) return
+
+        val userMsg = ChatMessage(sender = "user", content = texto)
+
+        viewModelScope.launch {
+            // 1. Mostrar mensaje del usuario inmediatamente
+            _uiState.update { it.copy(messages = it.messages + userMsg, isLoading = true) }
+
+            try {
+                // 2. Obtenemos el prompt enriquecido con datos de salud y gustos
+                val promptCompleto = obtenerPromptNutricionalUseCase(texto)
+
+                // 3. Enviamos a Gemini (usamos el prompt completo pero el usuario solo ve su duda)
+                val responseBot = enviarMensajeChatUseCase(
+                    ChatMessage(sender = "user", content = promptCompleto)
+                )
+
+                // 4. Añadimos respuesta de la IA
+                _uiState.update { it.copy(messages = it.messages + responseBot, isLoading = false) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+}
+```
+
+## End-to-end message flow
+
+<Steps>
+  <Step title="User submits a question">
+    The user types a message and taps send. `ChatBotViewModel.enviarMensaje()` adds the raw `ChatMessage` (with `sender = "user"`) to the UI state immediately so the message appears in the list before the network call completes.
+  </Step>
+  <Step title="Prompt enrichment">
+    `ObtenerPromptNutricionalUseCase` is called with the raw question text. It fetches the user's biometric profile and food preferences from Room via their respective repositories, then constructs a structured context block with allergy restrictions, liked foods, disliked foods, and explicit instructions for Vita Bot.
+  </Step>
+  <Step title="Gemini API call">
+    The enriched prompt is wrapped in a new `ChatMessage` and passed to `EnviarMensajeChatUseCase`, which delegates to `ChatRepositoryImpl.sendMessage()`. The repository calls `generativeModel.generateContent(message.content)` from the Google Generative AI SDK.
+  </Step>
+  <Step title="Response displayed">
+    The SDK returns a `GenerateContentResponse`. The repository extracts `response.text` and returns a `ChatMessage` with `sender = "bot"`. The ViewModel appends it to the message list and sets `isLoading = false`, causing the UI to render the bot's answer.
+  </Step>
+</Steps>
+
+<Tip>
+`getConversationHistory()` currently returns an empty list. To add persistent chat history, insert each `ChatMessage` into a Room DAO after `sendMessage()` returns and query that DAO in `getConversationHistory()`.
+</Tip>

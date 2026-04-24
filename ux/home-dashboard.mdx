@@ -1,0 +1,65 @@
+---
+title: "The Vita home dashboard"
+description: "The Vita home screen shows your XP and level card, the highest-priority active challenge, a mini-game shortcut, and the AI chatbot button."
+keywords: ["home dashboard", "XP card", "challenges", "mini-game", "chatbot", "bottom navigation", "VitaGame"]
+---
+
+The home screen is the central hub of Vita. Every time you open the app after logging in, this is where you land. It surfaces the most important information at a glance — your current level and XP, the challenge you should focus on next, a quick-play mini-game shortcut, and a floating button to open the AI health chatbot. The bottom navigation bar gives you instant access to every major section of the app.
+
+## User card (CardInf)
+
+The `CardInf` component sits at the top of the dashboard and shows your current standing in the Vita gamification system.
+
+<CardGroup cols={3}>
+  <Card title="Current level" icon="trophy">
+    Your level number, calculated from total XP accumulated across challenges and mini-games.
+  </Card>
+  <Card title="XP total" icon="star">
+    The total experience points you have earned. XP increases each time you progress or complete a challenge, or finish a mini-game session.
+  </Card>
+  <Card title="Progress bar" icon="chart-line">
+    A circular progress indicator that shows how close you are to reaching the next level.
+  </Card>
+</CardGroup>
+
+If your progress data has not been saved yet — for example, on your very first login — Vita creates an initial progress record automatically so the card always has something to display.
+
+## Featured challenge card (CardRetosD)
+
+Below the user card, the dashboard highlights your **Reto en curso** (active challenge) using the `CardRetosD` component. Vita selects the challenge to show by priority:
+
+1. The first challenge that already has some progress but is not yet completed.
+2. If no challenge is in progress, the first available active challenge.
+
+From this card you can:
+
+- **Tap the update button** to record one unit of progress toward completing the challenge.
+- **Long-press the card** to instantly mark the challenge as completed (useful for challenges you completed offline).
+
+Completing a challenge from the home card awards **80 XP** and refreshes the dashboard immediately. If you have no pending challenges, a message confirms you are caught up.
+
+## Mini-game card (CardGame)
+
+The `CardGame` card invites you to play a Godot-powered mini-game session directly from the dashboard. Tapping **Iniciar juego** launches the mini-game and awards **170 XP** upon completion. Mini-games are a fast way to earn extra XP outside of the regular challenge system.
+
+## AI chatbot button (ChatBotFab)
+
+<Info>
+  The floating action button in the bottom-right corner of the home screen opens the Vita AI chatbot. The chatbot uses your biometric profile — weight, age, and food allergies — to give you personalized health recommendations. Tap it any time to ask questions or get advice tailored to your data.
+</Info>
+
+The `ChatBotFab` is always visible on the home screen, positioned above all other content so it is never hidden by scrolling.
+
+## Bottom navigation bar
+
+The `BottomBar` at the bottom of every main screen lets you switch between all five sections of the app without going back to a previous screen.
+
+| Tab | Route | What it shows |
+|---|---|---|
+| Home | `home` | Dashboard with XP card, featured challenge, and mini-game |
+| Retos | `retos` | Full list of daily and weekly challenges |
+| Juegos | `juegos` | Mini-game launcher powered by Godot |
+| Progreso | `progreso` | Detailed stats, charts, and achievements |
+| Perfil | `perfil` | Your profile, biometric data, notifications, and sign-out |
+
+The active tab is highlighted so you always know where you are in the app.

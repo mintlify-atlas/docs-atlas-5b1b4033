@@ -1,0 +1,137 @@
+---
+title: "Clean Architecture in Vita"
+description: "How Vita separates concerns across UI, domain, and data layers so each part of the app can be built, tested, and changed independently."
+keywords: ["clean architecture", "MVVM", "use case", "repository", "data flow", "Android"]
+---
+
+Vita is structured around Clean Architecture — a layering strategy that enforces a strict dependency rule: outer layers depend on inner ones, never the reverse. The **UI layer** depends on the **domain layer**, and the **domain layer** defines contracts that the **data layer** implements. Business logic never imports an Android framework class; framework code never contains business rules.
+
+## The three-layer model
+
+```
+┌─────────────────────────────────────────────────┐
+│                   UI Layer                      │
+│  Compose Screens  ←→  ViewModels (StateFlow)    │
+│  ui/screens/  ·  ui/navigation/  ·  ui/theme/   │
+└──────────────────────┬──────────────────────────┘
+                       │  calls
+┌──────────────────────▼──────────────────────────┐
+│                 Domain Layer                    │
+│  Use Cases  ·  Repository Interfaces  ·  Models │
+│  domain/usecase/  ·  domain/repository/         │
+│  domain/model/                                  │
+└──────────────────────┬──────────────────────────┘
+                       │  implements
+┌──────────────────────▼──────────────────────────┐
+│                  Data Layer                     │
+│  Room (local)  ·  Firebase (remote)  ·  Mappers │
+│  data/local/  ·  data/remote/  ·  data/mapper/  │
+│  data/repository/                               │
+└─────────────────────────────────────────────────┘
+```
+
+Each layer has a single job:
+
+| Layer | Owns | Does not own |
+|-------|------|--------------|
+| UI | Compose screens, ViewModels, navigation | Business rules, data sources |
+| Domain | Use cases, repository interfaces, pure models | Android SDK, Room, Firebase |
+| Data | Repository implementations, DAOs, remote data sources, mappers | UI state, use case logic |
+
+## Data flow
+
+Every user action follows the same path through the stack.
+
+<Steps>
+  <Step title="Screen triggers an action">
+    A Compose screen calls a function on its `ViewModel`. The screen only reads `uiState`; it never holds business logic or accesses repositories directly.
+  </Step>
+  <Step title="ViewModel calls a use case">
+    The `ViewModel` delegates work to a use case class injected by Hilt. The ViewModel's only job here is to invoke the use case and update `_uiState` with the result.
+  </Step>
+  <Step title="Use case applies business rules">
+    The use case calls one or more repository interfaces. It may combine results, validate inputs, or orchestrate several repository calls — all without knowing whether data comes from Room or Firebase.
+  </Step>
+  <Step title="Repository implementation fetches data">
+    The concrete `*RepositoryImpl` in the data layer decides whether to read from the Room DAO (local-first) or call a Firebase data source, then uses a mapper to convert the storage entity into a domain model.
+  </Step>
+  <Step title="Result flows back to the UI">
+    Data returns as a `Result<T>` (for one-shot operations) or a `Flow<T>` (for reactive streams). The ViewModel unwraps the value and updates `uiState`, which the Compose screen collects and renders.
+  </Step>
+</Steps>
+
+## The Result wrapper
+
+One-shot operations throughout Vita return Kotlin's standard library `Result<T>`. The data sources wrap every Firebase or Room call so that callers never deal with raw exceptions.
+
+```kotlin
+// Vita uses Kotlin's standard library kotlin.Result<T> throughout the codebase.
+// Usage pattern:
+
+// In a data source (happy path + error path):
+suspend fun login(email: String, password: String): Result<User> {
+    return try {
+        val result = auth.signInWithEmailAndPassword(email, password).await()
+        val user = result.user?.toDomain() ?: throw Exception("Error al obtener usuario")
+        Result.success(user)
+    } catch (e: Exception) {
+        if (e is CancellationException) throw e
+        Result.failure(e)
+    }
+}
+
+// In a use case (validation before delegating):
+suspend operator fun invoke(email: String, password: String): Result<User> {
+    if (email.isBlank() || password.isBlank()) {
+        return Result.failure(Exception("Campos vacíos"))
+    }
+    return repository.login(email, password)
+}
+```
+
+<Note>
+  `CancellationException` is always re-thrown so Kotlin coroutine cancellation works correctly. Never catch it silently.
+</Note>
+
+## Why each layer exists
+
+<CardGroup cols={3}>
+  <Card title="UI layer" icon="layout-dashboard" href="/dev/ui-layer">
+    Decouples the visual representation from business logic. Compose screens are rebuilt whenever `uiState` changes — they contain no conditional business rules.
+  </Card>
+  <Card title="Domain layer" icon="cpu" href="/dev/domain-layer">
+    The only layer with zero Android dependencies. Pure Kotlin classes here can be unit-tested without an emulator or Robolectric.
+  </Card>
+  <Card title="Data layer" icon="database" href="/dev/data-layer">
+    Hides every storage detail behind repository interfaces. Swapping Firebase for a different backend, or Room for a network-only strategy, requires no changes in domain or UI.
+  </Card>
+</CardGroup>
+
+## Dependency injection with Hilt
+
+Hilt wires the layers together at runtime. `RepositoryModule` binds each interface to its implementation so no layer ever constructs its own dependencies.
+
+```kotlin
+// di/RepositoryModule.kt
+@Module
+@InstallIn(SingletonComponent::class)
+object RepositoryModule {
+
+    @Provides
+    @Singleton
+    fun provideAuthRepository(
+        ds: FirebaseAuthDataSource
+    ): AuthRepository = AuthRepositoryImpl(ds)
+
+    @Provides
+    @Singleton
+    fun provideProgresoRepository(dao: ProgressDao): ProgresoRepository =
+        ProgresoRepositoryImpl(dao)
+}
+```
+
+`@Singleton` ensures one instance of each repository exists for the lifetime of the app process, which is important for Room's reactive `Flow` streams.
+
+<Tip>
+  All `@HiltViewModel`-annotated ViewModels receive their use cases through constructor injection. You never need to call `ViewModelFactory` manually.
+</Tip>

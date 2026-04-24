@@ -1,0 +1,252 @@
+---
+title: "UI layer: Compose screens and ViewModels"
+description: "Compose screens, StateFlow ViewModels, a sealed-class navigation graph, and Vita's shared component library — the full presentation layer explained."
+keywords: ["Jetpack Compose", "ViewModel", "StateFlow", "navigation", "Compose screen", "MVVM", "Android"]
+---
+
+The UI layer in Vita is a thin presentation shell. Compose screens collect state from ViewModels and render it; they contain no business logic, no repository calls, and no direct data access. ViewModels translate user events into use case calls and expose a single `uiState: StateFlow<*>` that the screen observes. Navigation is handled by a `sealed class Routes` hierarchy wired through a single `NavHost`.
+
+## Navigation structure
+
+Routes are defined as a `sealed class` hierarchy so the compiler can verify every destination. There are no raw strings scattered across the codebase.
+
+```kotlin
+// ui/navigation/Routes.kt
+sealed class Routes(val route: String) {
+    // Authentication graph
+    object AuthGraph : Routes("auth_graph")
+    object Login : Routes("login")
+    object CreateAccount : Routes("create_account")
+
+    // Main graph (requires authentication)
+    object MainGraph : Routes("main_graph")
+    object Home : Routes("home")
+    object Retos : Routes("retos")
+    object Juegos : Routes("juegos")
+    object Progreso : Routes("progreso")
+    object Perfil : Routes("perfil")
+}
+```
+
+`AppNavigation` is the root `NavHost`. It subscribes to `AuthRepository.isUserLoggedInFlow` via `AuthNavGuard` and switches between `AuthNavigation` (Login / CreateAccount) and `MainNavigation` (the five-tab main graph) reactively whenever the Firebase auth state changes.
+
+<Info>
+  The `MainNavigation` graph wraps its screens with a shared `BottomBar` and `TopBar`, so individual screens do not need to include navigation chrome.
+</Info>
+
+## ViewModel pattern
+
+Every screen has a dedicated ViewModel annotated with `@HiltViewModel`. The ViewModel:
+
+1. Holds a private `MutableStateFlow` for internal mutation.
+2. Exposes a public `StateFlow` (via `.asStateFlow()`) that the screen collects.
+3. Calls use cases inside `viewModelScope.launch` blocks.
+4. Never imports Compose or Android View classes.
+
+### HomeViewModel
+
+`HomeViewModel` is the most comprehensive example because the Home screen aggregates user identity, global progress, and the priority challenge in a single state object.
+
+```kotlin
+// ui/screens/Home/HomeViewModel.kt
+@HiltViewModel
+class HomeViewModel @Inject constructor(
+    private val authRepository: AuthRepository,
+    private val userRepository: UserRepository,
+    private val progresoRepository: ProgresoRepository,
+    private val challengeRepository: ChallengeRepository,
+    private val agregarXpUseCase: AgregarXpUseCase
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(HomeUiState())
+    val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    private val userId = authRepository.getCurrentUserId()
+
+    init {
+        cargarDatos()
+    }
+
+    fun cargarDatos() {
+        val uid = userId ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            try {
+                val user = userRepository.getUserById(uid)
+                var progress = progresoRepository.getProgreso(uid)
+
+                if (progress == null) {
+                    val nuevoProgreso = Progress(
+                        id = 0, userId = uid, level = 1, xp = 0,
+                        streakDays = 1, bmi = 0f, weight = 0f,
+                        date = System.currentTimeMillis()
+                    )
+                    progresoRepository.insertarProgreso(nuevoProgreso)
+                    progress = nuevoProgreso
+                }
+
+                val todosLosRetos = challengeRepository.getActiveChallenges(uid)
+                val retoPrioritario = todosLosRetos
+                    .find { it.currentValue > 0 && it.status != "COMPLETED" }
+                    ?: todosLosRetos.find { it.status != "COMPLETED" }
+
+                _uiState.update { it.copy(
+                    user = user,
+                    progress = progress,
+                    retoDestacado = retoPrioritario,
+                    isLoading = false
+                )}
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoading = false, error = e.message) }
+            }
+        }
+    }
+
+    fun ganarExperiencia(tipo: String) {
+        val uid = userId ?: return
+        viewModelScope.launch {
+            val puntos = when (tipo.uppercase()) {
+                "GODOT" -> 170
+                "DIARIO" -> 80
+                else -> 0
+            }
+            if (puntos > 0) {
+                agregarXpUseCase(uid, puntos)
+                cargarDatos()
+            }
+        }
+    }
+
+    fun actualizarProgresoReto(reto: Challenger) {
+        val uid = userId ?: return
+        viewModelScope.launch {
+            val nuevoProgreso = reto.currentValue + 1
+            val estaCompletado = nuevoProgreso >= reto.targetValue
+            val nuevoEstado = if (estaCompletado) "COMPLETED" else "PROGRESSO"
+
+            val retoActualizado = reto.copy(
+                currentValue = nuevoProgreso.coerceAtMost(reto.targetValue),
+                status = nuevoEstado
+            )
+            challengeRepository.updateReto(retoActualizado)
+            if (estaCompletado) {
+                agregarXpUseCase(uid, 80)
+            }
+            cargarDatos()
+        }
+    }
+
+    fun completarRetoInstantaneo(reto: Challenger) {
+        val uid = userId ?: return
+        viewModelScope.launch {
+            val retoCompletado = reto.copy(
+                currentValue = reto.targetValue,
+                status = "COMPLETED"
+            )
+            challengeRepository.updateReto(retoCompletado)
+            agregarXpUseCase(uid, 80)
+            cargarDatos()
+        }
+    }
+}
+```
+
+### HomeUiState
+
+Every ViewModel has a single state data class. Fields are nullable for values not yet loaded.
+
+```kotlin
+// ui/screens/Home/HomeViewModel.kt
+data class HomeUiState(
+    val user: User? = null,
+    val progress: Progress? = null,
+    val retoDestacado: Challenger? = null,
+    val isLoading: Boolean = true,
+    val error: String? = null
+)
+```
+
+<Tip>
+  Composables collect `uiState` with `collectAsStateWithLifecycle()` (from the `lifecycle-runtime-compose` dependency). This automatically pauses collection when the screen enters the background, saving battery and CPU.
+</Tip>
+
+## Screen structure
+
+Each screen is a top-level Kotlin file that follows a consistent convention:
+
+<Steps>
+  <Step title="Inject the ViewModel">
+    Declare the screen composable with a `viewModel: ScreenViewModel = hiltViewModel()` parameter. Hilt provides the instance with all its dependencies already resolved.
+  </Step>
+  <Step title="Collect state">
+    ```kotlin
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    ```
+    The screen re-composes only when `uiState` changes.
+  </Step>
+  <Step title="Render based on state">
+    Use `when (uiState.isLoading)` or `uiState.user?.let { ... }` to branch the UI. Never put a repository call or a use case call inside a composable.
+  </Step>
+  <Step title="Delegate events to the ViewModel">
+    Pass lambdas to child composables: `onClick = { viewModel.actualizarProgresoReto(reto) }`. The screen owns no mutable state beyond what Compose needs for local UI (e.g., text field values).
+  </Step>
+</Steps>
+
+## Screen inventory
+
+| Screen | ViewModel | Primary state |
+|--------|-----------|---------------|
+| `LoginScreen` | `LoginViewModel` | `email`, `password`, `isLoading`, `error` |
+| `CreateAcountScreen` | `CreateAcountViewModel` | Form fields, `isLoading`, `error` |
+| `HomeScreen` | `HomeViewModel` | `user`, `progress`, `retoDestacado`, `isLoading` |
+| `RetosScreen` | `RetosViewModel` | `challenges: List<Challenger>`, `isLoading` |
+| `GameLauncherScreen` | `GameViewModel` | Available games list, Godot launch result |
+| `ProgressScreen` | `ProgressViewModel` | `progress`, `achievements`, chart data |
+| `ProfileScreen` | `ProfileViewModel` | `user`, `profile`, `achievements`, notification toggles |
+| `ChatBotScreen` | `ChatBotViewModel` | `messages: List<ChatMessage>`, `isLoading` |
+
+## Reusable component library
+
+Shared UI primitives live in `ui/components/` and are imported by any screen that needs them.
+
+<CardGroup cols={2}>
+  <Card title="TopBar" icon="layout-panel-top">
+    Displays the Vita wordmark at the top of every main screen. Accepts no navigation actions — it is purely decorative.
+  </Card>
+  <Card title="BottomBar" icon="layout-panel-bottom">
+    Five-destination navigation bar (Home, Retos, Juegos, Progreso, Perfil) built with Material 3 `NavigationBar`. Highlights the current route.
+  </Card>
+  <Card title="CustomButton" icon="mouse-pointer-click">
+    Styled `Button` composable with consistent padding, shape, and color. Accepts `text`, `onClick`, and `enabled` parameters.
+  </Card>
+  <Card title="AchievementCard" icon="award">
+    Card that renders an achievement icon, name, description, and unlock date. Used in both `ProgressScreen` and `ProfileScreen`.
+  </Card>
+  <Card title="LoadingIndicator" icon="loader">
+    Centered `CircularProgressIndicator` wrapped in a `Box`. Drop it in wherever a screen is waiting for data.
+  </Card>
+  <Card title="CardInf" icon="bar-chart">
+    XP and level summary card shown on the Home screen. Subscribes to the `UserEntity` stream so it updates in real time when XP is awarded.
+  </Card>
+</CardGroup>
+
+## Data visualisation
+
+Charts live in `ui/charts/` as dedicated composable files, keeping the screen files focused on layout rather than rendering logic.
+
+| Component | Type | Data source |
+|-----------|------|-------------|
+| `BmiIndicator` | Gauge / segmented bar | `Progress.bmi` |
+| `DailyAchievementsChart` | Bar chart | Daily achievement completion percentage |
+| `WeeklyXpCaloriesChart` | Dual-line chart | Weekly XP totals and calorie records |
+
+## Theme system
+
+The Vita design system lives in `ui/theme/`:
+
+- **`Theme.kt`** — Root `VitaTheme` composable that wraps `MaterialTheme` with Vita's colour scheme and typography.
+- **`ColorScheme.kt`** — Material 3 colour roles (`primary`, `secondary`, `tertiary`, `error`, and their containers).
+- **`Typography.kt`** — Text styles for headings, body, labels, and display sizes.
+- **`Shapes.kt`** — Corner radius definitions (`small`, `medium`, `large`) applied consistently to cards, buttons, and dialogs.
+
+For user journey context, see [Home dashboard](/ux/home-dashboard) and [Progress tracking](/ux/progress-tracking).

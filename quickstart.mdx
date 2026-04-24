@@ -1,81 +1,118 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
-icon: 'rocket'
+title: "Get started with Vita"
+description: "Download Vita, create your account, complete your first challenge, and earn your first XP — the complete first-run walkthrough for new users."
 ---
 
-## Get started in three steps
+Vita is designed so that a brand-new user can go from first launch to their first XP reward in under five minutes. This guide walks you through every screen you will encounter during that journey — what to tap, what information to enter, and what happens as a result.
 
-Get your documentation site running locally and make your first customization.
+<Info>
+  Vita requires Android 7.0 (API level 24) or later. Make sure your device meets this requirement before installing.
+</Info>
 
-### Step 1: Set up your local environment
+## First-run flow
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+<Steps>
+  <Step title="Install Vita on your Android device">
+    Download and install the Vita APK from your distribution channel. When you open the app for the first time, `MainActivity` initializes the Hilt dependency graph and launches `AppNavigation`. Because you are not yet signed in, the app routes you automatically to the **Login** screen.
 
-### Step 2: Deploy your changes
+    <Tip>
+      The app checks your authentication state through `AppStateViewModel`, which observes Firebase Auth's session stream. If you previously signed in on this device, you will be taken directly to the Home screen instead.
+    </Tip>
+  </Step>
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+  <Step title="Create your account">
+    On the Login screen you will see two paths: sign in with an existing account, or create a new one.
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    Tap **Crear cuenta** to navigate to the **Create Account** screen. Fill in the following fields:
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    | Field | What to enter |
+    |---|---|
+    | Nombre | Your first name |
+    | Apellido | Your last name |
+    | Email | A valid email address |
+    | Password | A secure password |
+    | Altura | Your height in centimetres |
+    | Peso | Your weight in kilograms |
+    | Edad | Your age in years |
+    | Alergias | Any food allergies (used to personalise the AI chatbot) |
 
-### Step 3: Go live
+    Tap **Crear cuenta** to submit. The `CreateAccountViewModel` calls `RegisterUserCase`, which creates your Firebase Auth account and stores a `UserEntity` and `ProfileEntity` in the local Room database.
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    <Tip>
+      You can also tap **Iniciar sesión con Google** on either the Login or Create Account screen to sign in with your Google account using the modern Credential Manager API. No password is required.
+    </Tip>
 
-## Next steps
+    After a successful account creation, `AppNavigation` detects that `isLoggedIn` is now `true` and navigates you to the **Home** screen.
+  </Step>
 
-Now that you have your docs running, explore these key features:
+  <Step title="Explore the Home screen">
+    The Home screen is your dashboard. At the top you will see a large card displaying your current **level**, total **XP**, and a circular progress bar showing how far you are from the next level. Below it are two shortcut cards: one for **Retos** (Challenges) and one for **Juegos** (Mini-games).
+
+    The bottom navigation bar — **Home**, **Retos**, **Juegos**, **Progreso**, **Perfil** — is visible on every main screen and lets you switch sections instantly.
+
+    <Tip>
+      The floating action button (FAB) in the bottom-right corner of the Home screen opens the **ChatBot**. The AI chatbot has access to your profile data — weight, age, allergies, and food preferences — and uses them to give you personalised nutrition advice powered by Google Gemini AI.
+    </Tip>
+  </Step>
+
+  <Step title="Accept your first challenge">
+    Tap **Retos** in the bottom bar (or the Retos shortcut card on Home). The Retos screen shows all of your active daily and weekly challenges, each displayed in a card that includes:
+
+    - The challenge name and description
+    - Whether it is a **daily** or **weekly** challenge
+    - The **XP reward** for completing it
+    - The time remaining before it expires
+
+    Find a daily challenge and tap **Comenzar**. The `RetosViewModel` calls `ObtenerRetosActivosUseCase` to keep the list current and `ActualizarProgresoRetoUseCase` when you mark a challenge complete.
+
+    <Note>
+      Daily challenges refresh every 24 hours. Weekly challenges refresh every Monday. Completing a challenge immediately updates your XP total and challenge completion counters in `ProgressEntity`.
+    </Note>
+  </Step>
+
+  <Step title="Complete the challenge and earn XP">
+    After you complete the challenge activity (for example, drinking 2 litres of water or logging a healthy meal), return to the Retos screen and tap **Completar** on that challenge card.
+
+    Behind the scenes, `ActualizarProgresoRetoUseCase` does the following:
+
+    1. Marks the challenge as `completado = true` in Room via `ChallengeDao`.
+    2. Calls `AgregarXpUseCase` to add the challenge's XP to your `ProgressEntity`.
+    3. Calls `ActualizarNivelUseCase` to recalculate your level if your new XP total crosses a threshold.
+    4. Calls `TrackStreakUseCase` to extend your streak if this is your first activity today.
+
+    You will see the XP card on the Home screen update to reflect your new total.
+  </Step>
+
+  <Step title="Check your progress">
+    Tap **Progreso** in the bottom bar to open the Progress screen. This dashboard shows:
+
+    - Your current **level**, **total XP**, and **streak** count at the top
+    - A **DailyAchievementsChart** showing which days this week you completed challenges
+    - A **WeeklyXpCaloriesChart** combining your XP earned and calories logged for the past seven days
+    - Your total count of completed daily and weekly challenges
+    - An **achievements gallery** using `AchievementCard` components for every badge you have unlocked
+
+    <Tip>
+      Keep your streak alive by completing at least one healthy action every day. The `StreakAlertWorker` will send you a notification in the evening if you have not yet logged any activity that day.
+    </Tip>
+  </Step>
+</Steps>
+
+## What to explore next
+
+Now that you have earned your first XP and seen the core loop, here are the other areas of Vita worth exploring:
 
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Play a mini-game" icon="gamepad" href="/features/mini-games">
+    Open the Juegos screen, tap a game card, and launch a Godot 4.2 mini-game. Your score is converted to XP and saved automatically when the game ends.
+  </Card>
+  <Card title="Log a meal" icon="utensils" href="/features/nutrition">
+    Track what you eat from the nutrition section. Logging meals earns XP and feeds your weekly calorie chart on the Progress screen.
+  </Card>
+  <Card title="Ask the AI chatbot" icon="robot" href="/features/ai-chatbot">
+    Tap the FAB on the Home screen and ask the Gemini-powered chatbot anything about nutrition. It already knows your allergies and food preferences.
+  </Card>
+  <Card title="Configure notifications" icon="bell" href="/features/notifications">
+    Open your Profile screen and toggle the hydration and walk reminders. WorkManager schedules these in the background so you never miss a reminder.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

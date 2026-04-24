@@ -1,0 +1,80 @@
+---
+title: "Tracking your health progress in Vita"
+description: "The Progress screen shows your XP total, current level, streak, BMI indicator, weekly activity charts, and full achievements gallery."
+keywords: ["progress", "XP", "level", "streak", "BMI", "charts", "achievements", "health tracking"]
+---
+
+The Progress screen gives you a complete view of how far you have come in your health journey. Open it by tapping **Progreso** in the bottom navigation bar. You will find summary statistics at the top, visual charts showing your activity over time, and a gallery of the achievements you have unlocked. Everything on this screen is read-only — it reflects the data you have built up through challenges, mini-games, and daily activity.
+
+<Tabs>
+  <Tab title="Stats">
+    The top of the Progress screen displays four summary cards in a two-by-two grid. Each card shows a single key number with a label beneath it.
+
+    <CardGroup cols={2}>
+      <Card title="Nivel Alcanzado" icon="layer-group">
+        Your current gamification level. Vita assigns your level based on fixed XP thresholds — six tiers from Aprendiz (0–500 XP) to Maestro (7,501+ XP). The level shown here matches the level displayed on your home dashboard.
+      </Card>
+      <Card title="Experiencia Obtenida" icon="star">
+        The total XP you have accumulated across all challenges, mini-games, and daily activities. This is the raw number that drives your level.
+      </Card>
+      <Card title="Comidas Registradas" icon="utensils">
+        The number of meals you have logged in Vita. Each logged meal contributes to your daily calorie tracking and can award XP when combined with active challenges.
+      </Card>
+      <Card title="Logros Obtenidos" icon="award">
+        The count of achievements you have unlocked. Achievements are earned by completing challenges, maintaining streaks, and reaching milestones.
+      </Card>
+    </CardGroup>
+
+    ### Streak
+
+    Your streak counts how many consecutive days you have completed at least one healthy activity in Vita. The streak resets to 1 if you miss a day, so check in daily to keep it growing. You can find the current streak value alongside your level and XP in the summary section.
+
+    ### Challenge totals
+
+    Two additional statistics track your challenge history:
+
+    - **Total retos diarios** — the cumulative number of daily challenges you have completed since creating your account.
+    - **Total retos semanales** — the cumulative number of weekly challenges completed.
+
+    These numbers grow over time and are never reset, giving you a long-term view of your consistency.
+  </Tab>
+  <Tab title="Charts">
+    Vita includes two data visualizations below the summary cards to help you spot patterns in your activity over time.
+
+    ### Daily achievements chart (DailyAchievementsChart)
+
+    This chart shows your daily challenge completion rate. Use it to identify which days of the week you tend to be most consistent and where there are gaps you can close.
+
+    ### Weekly XP and calories chart (WeeklyXpCaloriesChart)
+
+    This combined chart overlays two data series for the current week:
+
+    - **XP earned per day** — spikes correspond to days when you completed challenges or played mini-games.
+    - **Calories logged per day** — drawn from meals you recorded in the app.
+
+    Comparing the two lines helps you understand the relationship between your nutrition and your activity output.
+
+    ### BMI indicator (BmiIndicator)
+
+    The BMI indicator displays your Body Mass Index as a numeric value along with a visual marker on a scale. Vita calculates your BMI from the height and weight you saved in your biometric profile using the formula `BMI = weight / (height in meters)²`. The scale shows four categories — underweight, normal, overweight, and obese — so you can see at a glance where your measurement falls.
+
+    <Note>
+      Your BMI updates automatically whenever you save new weight or height data in your profile. If the indicator shows no value, open your profile and make sure your height and weight are set.
+    </Note>
+  </Tab>
+  <Tab title="Achievements">
+    The bottom of the Progress screen lists every achievement you have earned, rendered using the `AchievementCard` component.
+
+    Each achievement card shows:
+
+    - **Name** — a short title for the achievement.
+    - **Description** — what you did to earn it.
+    - **Unlocked status** — whether the achievement has been unlocked.
+
+    Achievements are awarded automatically by the app when you hit milestones such as completing your first challenge, reaching a new level, or maintaining a multi-day streak. There is nothing to manually claim — the next time you open the Progress screen after earning one, it appears in the list.
+
+    <Tip>
+      Check the Achievements tab after a session of completing challenges or playing mini-games. New unlocks appear here as soon as the data refreshes.
+    </Tip>
+  </Tab>
+</Tabs>

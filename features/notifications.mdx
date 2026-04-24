@@ -1,0 +1,110 @@
+---
+title: "Smart health reminders and alerts"
+description: "Vita uses WorkManager to run hydration, walk, and streak alert workers in the background. Toggle each reminder on or off from the Profile screen."
+keywords: ["notifications", "WorkManager", "HydrationReminderWorker", "StreakAlertWorker", "reminders", "alerts"]
+---
+
+Vita keeps you on track between app sessions using Android WorkManager to schedule background notifications. Three dedicated worker types cover the most common healthy-habit failures: forgetting to drink water, skipping a walk, and losing a streak at the end of the day. Each worker runs independently and re-schedules itself automatically so reminders continue without any manual intervention.
+
+## Worker overview
+
+<CardGroup cols={3}>
+  <Card title="Hydration reminder" icon="droplet">
+    Fires once every 24 hours and shows a high-priority heads-up notification prompting you to drink water. The worker self-chains after each execution to maintain the daily cycle.
+  </Card>
+  <Card title="Walk reminder" icon="person-walking">
+    Scheduled at specific times during the day (morning and afternoon) to remind you to get up and move. Uses the same notification channel as the hydration worker.
+  </Card>
+  <Card title="Streak alert" icon="fire">
+    Fires approximately five minutes before midnight if you have not logged any XP-earning activity that day. Sends a motivational message to help you avoid breaking your streak.
+  </Card>
+</CardGroup>
+
+## HydrationReminderWorker
+
+`HydrationReminderWorker` is a `CoroutineWorker` that shows a `IMPORTANCE_HIGH` notification on the `"misiones_importantes"` channel, then immediately enqueues a follow-up request delayed by 24 hours. This pattern keeps the reminder active until you disable it in the Profile screen.
+
+```kotlin
+// HydrationReminderWorker.kt
+class HydrationReminderWorker(
+    context: Context,
+    workerParams: WorkerParameters
+) : CoroutineWorker(context, workerParams) {
+
+    override suspend fun doWork(): Result {
+        showNotification(
+            title = "¡Misión de Hidratación! 💧",
+            message = "Es hora de beber agua para recuperar estamina y mejorar tu salud."
+        )
+
+        // Re-schedule for the next 24-hour cycle
+        val nextRequest = OneTimeWorkRequestBuilder<HydrationReminderWorker>()
+            .setInitialDelay(24, TimeUnit.HOURS)
+            .addTag("agua")
+            .build()
+
+        WorkManager.getInstance(applicationContext).enqueue(nextRequest)
+        return Result.success()
+    }
+}
+```
+
+The notification channel is created with `NotificationManager.IMPORTANCE_HIGH`, enabling heads-up display, vibration (`longArrayOf(100, 200, 300, 400, 500, 400, 300, 200, 400)`), and lights.
+
+## WalkReminderWorker
+
+`WalkReminderWorker` follows the same self-chaining pattern as the hydration worker but targets physical activity instead of hydration. It fires at configured times during the day (morning and afternoon) and uses the same `"misiones_importantes"` channel so both reminders share a consistent notification style and can be managed together.
+
+## StreakAlertWorker
+
+`StreakAlertWorker` is designed to fire near the end of the day — five minutes before midnight — to check whether you are at risk of losing your streak. If the streak is at risk (no activity recorded since yesterday), it sends a warning notification. After each run it schedules itself for the same time the following day using `ExistingWorkPolicy.REPLACE` to avoid duplicate workers.
+
+```kotlin
+// StreakAlertWorker.kt — scheduling logic
+private fun scheduleNextAlert(context: Context) {
+    val now = LocalDateTime.now()
+    val nextMidnight = now.toLocalDate().plusDays(1).atStartOfDay()
+    // Fire 5 minutes before midnight
+    val delayMillis = Duration.between(now, nextMidnight).toMillis() - (5 * 60 * 1000)
+
+    val request = OneTimeWorkRequestBuilder<StreakAlertWorker>()
+        .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+        .addTag("streak_alert")
+        .build()
+
+    WorkManager.getInstance(context)
+        .enqueueUniqueWork(
+            "streak_alert_daily",
+            ExistingWorkPolicy.REPLACE,
+            request
+        )
+}
+```
+
+`ExistingWorkPolicy.REPLACE` ensures that only one streak alert is ever pending at a time, preventing duplicate notifications if the worker is re-scheduled during the same day.
+
+## Enabling and disabling notifications
+
+The hydration and walk reminder workers are controlled from the **Profile** screen. `ProfileViewModel` exposes toggle functions that call `WorkManager` to either enqueue the initial work request or cancel all work tagged with the corresponding tag. The streak alert worker is scheduled automatically and does not have a user-facing toggle.
+
+| Notification | WorkManager tag | Toggle in |
+|---|---|---|
+| Hydration reminder | `"agua"` | Profile → Notificación de agua |
+| Walk reminder | `"caminar"` | Profile → Notificación de caminata |
+| Streak alert | `"streak_alert"` | Scheduled automatically on login |
+
+To cancel a worker, cancel all work by tag:
+
+```kotlin
+WorkManager.getInstance(context).cancelAllWorkByTag("agua")
+```
+
+To restart it, enqueue a new `OneTimeWorkRequest` with the same tag and a suitable initial delay.
+
+<Tip>
+  For best results, enable all three notifications and leave the streak alert active at its default near-midnight schedule. The hydration reminder fires once per day; pairing it with the walk reminder in the morning gives you two reliable daily check-ins without overwhelming your notification shade.
+</Tip>
+
+<Info>
+  WorkManager persists scheduled work across device reboots. Notifications will resume after a restart without any action required from you, as long as the toggle is enabled in your profile.
+</Info>
